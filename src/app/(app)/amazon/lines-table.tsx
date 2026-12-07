@@ -4,13 +4,28 @@ import { useState, useTransition } from 'react';
 import { DataTable, type Col } from '@/components/data-table';
 import { Badge, Notice, StatusBadge, btnCls, inputCls } from '@/components/ui';
 import type { AmazonLineRow } from '@/lib/services/amazon';
-import { bulkLineStatusAction, lineStatusAction } from './actions';
+import { bulkLineStatusAction, editShipmentLineAction, lineStatusAction } from './actions';
 
 export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { rows: AmazonLineRow[]; canWrite: boolean; initialStatus?: string; initialQuery?: string }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const [sel, setSel] = useState<string[]>([]);
+  const [edit, setEdit] = useState<AmazonLineRow | null>(null);
+  const [ev, setEv] = useState({ qty: '', appt: '', disp: '', deliv: '' });
+  const [editErr, setEditErr] = useState<string | null>(null);
+  const openEdit = (r: AmazonLineRow) => { setEdit(r); setEditErr(null); setEv({ qty: String(r.qty), appt: r.apptDate ?? '', disp: r.dispatchDate ?? '', deliv: r.deliveredDate ?? '' }); };
+  const saveEdit = () => start(async () => {
+    if (!edit) return;
+    const e: { qty?: number; apptDate?: string | null; dispatchDate?: string | null; deliveredDate?: string | null } = {};
+    if (ev.qty !== String(edit.qty)) e.qty = Number(ev.qty);
+    if (ev.appt !== (edit.apptDate ?? '')) e.apptDate = ev.appt || null;
+    if (ev.disp !== (edit.dispatchDate ?? '')) e.dispatchDate = ev.disp || null;
+    if (ev.deliv !== (edit.deliveredDate ?? '')) e.deliveredDate = ev.deliv || null;
+    if (!Object.keys(e).length) { setEdit(null); return; }
+    const r = await editShipmentLineAction(edit.id, e);
+    if (r.ok) { setEdit(null); setMsg({ tone: 'green', text: `${edit.ref} · ${edit.sku} updated.` }); router.refresh(); } else setEditErr(r.error);
+  });
   const [on, setOn] = useState(() => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10));
   const act = (id: string, to: 'dispatched' | 'delivered' | 'cancelled' | 'planned') => start(async () => {
     const r = await lineStatusAction(id, to, on); if (r.ok) { setMsg(null); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
@@ -28,6 +43,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
     { key: 'dispatchDate', label: 'Dispatched' }, { key: 'deliveredDate', label: 'Delivered' },
     { key: 'act', label: '', sortable: false, render: r => canWrite ? (
       <span className="flex gap-1">
+        <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => openEdit(r)}>Edit</button>
         {r.status === 'planned' && <button type="button" className={btnCls()} disabled={pending} onClick={() => act(r.id, 'dispatched')}>Dispatch</button>}
         {r.status === 'dispatched' && <button type="button" className={btnCls()} disabled={pending} onClick={() => act(r.id, 'delivered')}>Delivered</button>}
         {(r.status === 'planned' || r.status === 'dispatched') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => act(r.id, 'cancelled')}>Cancel</button>}
@@ -49,6 +65,22 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
             <button type="button" className={btnCls()} disabled={pending || !sel.length} onClick={() => bulk('delivered')}>Delivered</button>
             <button type="button" className={btnCls('ghost')} disabled={pending || !sel.length} onClick={() => bulk('cancelled')}>Cancel</button>
           </span>) : null} />
+      {edit && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label={`Edit ${edit.sku}`}>
+          <div className="w-full max-w-md rounded-lg border border-border bg-panel p-4 shadow-xl">
+            <div className="mb-1 text-sm font-semibold">Edit {edit.sku} · {edit.ref}</div>
+            <p className="mb-3 text-xs text-muted">Quantity can change only while the line is still planned. The appointment date applies to the whole shipment. Every change is recorded in the audit log.</p>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs text-muted">Quantity<input className={`${inputCls} mt-1 block w-full text-right`} inputMode="numeric" disabled={edit.status !== 'planned'} value={ev.qty} onChange={e => setEv({ ...ev, qty: e.target.value.replace(/[^\d]/g, '') })} /></label>
+              <label className="text-xs text-muted">Appointment date (whole shipment)<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.appt} onChange={e => setEv({ ...ev, appt: e.target.value })} /></label>
+              {['dispatched', 'delivered'].includes(edit.status) && <label className="text-xs text-muted">Dispatched on<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.disp} onChange={e => setEv({ ...ev, disp: e.target.value })} /></label>}
+              {edit.status === 'delivered' && <label className="text-xs text-muted">Delivered on<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.deliv} onChange={e => setEv({ ...ev, deliv: e.target.value })} /></label>}
+            </div>
+            {editErr && <div className="mt-3"><Notice tone="red">{editErr}</Notice></div>}
+            <div className="mt-4 flex justify-end gap-2"><button type="button" className={btnCls('ghost')} onClick={() => setEdit(null)}>Cancel</button><button type="button" className={btnCls('primary')} disabled={pending || !ev.qty} onClick={saveEdit}>{pending ? 'Saving…' : 'Save'}</button></div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

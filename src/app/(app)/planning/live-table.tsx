@@ -2,13 +2,13 @@
 import { DataTable, type Col } from '@/components/data-table';
 import { Badge, PRIORITY_TONE } from '@/components/ui';
 import { TraceButton } from '@/components/trace-dialog';
-import { fmt, money } from '@/lib/cn';
+import { fmt } from '@/lib/cn';
 import { traceAction } from './actions';
 
 export interface LiveRow {
   id: string; sku: string; name: string | null; upc: string | null; priority: string; overstock: boolean; stockRecorded: boolean; sourcing: string;
   fg: number; reserved: number; incoming: number; netAvailable: number; amazon: number; blinkit: number; other: number; gross: number; projected: number; safety: number; netReq: number;
-  recommended: number; purchase: number; manufacture: number; value: number | null; velocity: number; leadTime: number;
+  recommended: number; purchase: number; manufacture: number; velocity: number; leadTime: number;
 }
 
 export function LiveTable({ rows, initialPriority, initialQuery }: { rows: LiveRow[]; initialPriority?: string; initialQuery?: string }) {
@@ -31,7 +31,6 @@ export function LiveTable({ rows, initialPriority, initialQuery }: { rows: LiveR
     { key: 'recommended', label: 'Recommended', num: true, render: r => <b>{fmt(r.recommended)}</b> },
     { key: 'manufacture', label: 'Manufacture', num: true },
     { key: 'purchase', label: 'Purchase', num: true },
-    { key: 'value', label: 'Est. value', num: true, render: r => money(r.value) },
     { key: 'priority', label: 'Priority', filter: true, render: r => <Badge tone={PRIORITY_TONE[r.priority]}>{r.priority}</Badge> },
     { key: 'overstock', label: 'Overstock', value: r => (r.overstock ? 'Yes' : 'No'), filter: true },
     { key: 'trace', label: '', sortable: false, render: r => <TraceButton load={() => traceAction('live', r.id)} /> },

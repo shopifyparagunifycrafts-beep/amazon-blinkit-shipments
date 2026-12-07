@@ -9,6 +9,7 @@ import { PlanTable, type PlanRow } from './plan-table';
 import { LinesTable } from './lines-table';
 import { Restrictions } from './restrictions';
 import { FbaTable } from './fba-table';
+import { ShipmentTools } from './shipment-tools';
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const TABS = ['plan', 'shipments', 'fba', 'restricted'] as const;
@@ -28,7 +29,8 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
       count(*) filter (where status='planned')::int planned, coalesce(sum(qty) filter (where status='planned'),0)::int planned_q,
       count(*) filter (where status='dispatched')::int transit, coalesce(sum(qty) filter (where status='dispatched'),0)::int transit_q,
       count(*) filter (where status='delivered')::int delivered, count(*) filter (where status='cancelled')::int cancelled, count(*) filter (where status='needs_review')::int review from amazon_shipment_items`);
-    return { settings, plan, lines, fba, restr, plans, c };
+    const skus = tab === 'shipments' && canWrite ? (await tx.query<{ s: string }>(`select display_sku s from products where active order by sku limit 5000`)).map(r => r.s) : [];
+    return { settings, plan, lines, fba, restr, plans, c, skus };
   });
   const planRows: PlanRow[] = data.plan.map(r => ({ id: r.productId, sku: r.sku, asin: r.asin, name: r.name, boxQty: r.boxQty, hsn: r.hsn, declared: r.declaredValue, fbaTotal: r.fbaTotal, fbaSellable: r.fbaSellable,
     s7: r.sales7, s15: r.sales15, s30: r.sales30, velocity: r.dailyVelocity, planned: r.plannedQty, transit: r.inTransitQty, required: r.required, rec: r.recommendedQty, recBoxes: r.recommendedBoxes, restricted: r.restricted }));
@@ -58,6 +60,7 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
           </Card>
         </>
       )}
+      {tab === 'shipments' && canWrite && <ShipmentTools skus={data.skus} />}
       {tab === 'shipments' && <LinesTable rows={data.lines} canWrite={canWrite} initialStatus={one(sp.status)} initialQuery={q} />}
       {tab === 'fba' && <FbaTable rows={data.fba} />}
       {tab === 'restricted' && <Restrictions rows={data.restr} canAdd={canWrite} canLift={canChangeRestriction(user)} />}

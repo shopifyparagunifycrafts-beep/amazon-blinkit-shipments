@@ -5,7 +5,7 @@ import { Card, Notice, btnCls, inputCls } from '@/components/ui';
 import { saveSettingsAction } from './actions';
 
 export type SettingRow = { key: string; value: unknown; description: string | null; updated_at: string };
-const ENUMS: Record<string, string[]> = { 'planning.safety_mode': ['days', 'fixed', 'max'], 'planning.valuation_basis': ['unit_cost', 'landing_rate', 'mrp'] };
+const ENUMS: Record<string, string[]> = { 'planning.safety_mode': ['days', 'fixed', 'max'] };
 const GROUP: Record<string, string> = { velocity: 'Demand weights', amazon: 'Amazon replenishment', blinkit: 'Blinkit rules & alerts', planning: 'Purchase & manufacturing planning' };
 const show = (v: unknown) => (Array.isArray(v) ? v.join(', ') : String(v));
 

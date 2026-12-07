@@ -82,7 +82,7 @@ export async function productDetail(tx: Tx, id: string) {
 }
 
 // ---------------------------------------------------------------- Excel import
-export const SKU_TEMPLATE_HEADERS = ['SKU', 'Name', 'UPC', 'ASIN', 'Item Code', 'HSN', 'GST %', 'Box Qty', 'MOQ', 'Sourcing', 'Mfg Lead Time (days)', 'Supplier Lead Time (days)', 'Safety Stock', 'Min Stock', 'Unit Cost', 'Landing Rate', 'MRP', 'Active', 'FG Stock (set to)'] as const;
+export const SKU_TEMPLATE_HEADERS = ['SKU', 'Name', 'UPC', 'ASIN', 'Item Code', 'HSN', 'GST %', 'Box Qty', 'MOQ', 'Sourcing', 'Mfg Lead Time (days)', 'Supplier Lead Time (days)', 'Safety Stock', 'Min Stock', 'Landing Rate', 'Active', 'FG Stock (set to)'] as const;
 const WANT: Record<string, { names: string[]; fallback: number }> = {
   sku: { names: ['sku', 'seller sku', 'item sku', 'sku code'], fallback: -1 }, name: { names: ['name', 'product name', 'description', 'item name'], fallback: -1 }, upc: { names: ['upc', 'ean', 'barcode'], fallback: -1 }, asin: { names: ['asin'], fallback: -1 },
   itemCode: { names: ['item code', 'itemcode', 'item_code', 'blinkit item code'], fallback: -1 }, hsn: { names: ['hsn', 'hsn code'], fallback: -1 }, gst: { names: ['gst %', 'gst', 'gst percent', 'gst%'], fallback: -1 },

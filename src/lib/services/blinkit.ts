@@ -2,6 +2,7 @@ import type { Tx } from '../db/types';
 import { stockAlerts, stoAlerts, outstanding, isOpenRequirement, type Alert, type StoLine } from '../engine/blinkit';
 import type { Settings } from '../engine/settings';
 import { factoryId, postTxn } from './inventory';
+import { audit } from './audit';
 
 export interface LineFilters { q?: string; warehouseId?: string; status?: string; priority?: string; from?: string; to?: string }
 
@@ -107,4 +108,19 @@ export async function blinkitCounts(tx: Tx) {
     count(*) filter (where status='cancelled')::int cancelled, count(*) filter (where status='expired')::int expired, count(*) filter (where status='needs_review')::int review, count(*) filter (where status='planned' and status_blank)::int blank,
     (select count(*)::int from blinkit_stos) stos from blinkit_sto_items`);
   return c as { lines: number; planned: number; dispatched: number; delivered: number; cancelled: number; expired: number; review: number; blank: number; stos: number };
+}
+
+/** Manual edit of one STO line (quantity, only while still planned) and/or the STO's expected date. */
+export async function editBlinkitLine(tx: Tx, actor: string, itemId: string, e: { qty?: number | null; expectedDate?: string | null }) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, s.id sto_id, s.ro_number, s.expected_date::text expected from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
+  if (!it) throw new Error('Line not found');
+  if (e.qty != null && e.qty !== it.qty_required) {
+    if (it.status !== 'planned') throw new Error('The required quantity can only be changed while the line is still planned.');
+    if (!Number.isInteger(e.qty) || e.qty <= 0 || e.qty > 10_000_000) throw new Error('Quantity must be a whole number above zero');
+    await tx.query(`update blinkit_sto_items set qty_required = $2 where id = $1::uuid`, [itemId, e.qty]);
+  }
+  if (e.expectedDate !== undefined && e.expectedDate !== it.expected) {
+    await tx.query(`update blinkit_stos set expected_date = $2::date where id = $1::uuid`, [it.sto_id, e.expectedDate]);
+    await audit(tx, actor, 'update', 'blinkit_stos', it.sto_id, { sto: it.ro_number, expected_date: it.expected }, { sto: it.ro_number, expected_date: e.expectedDate });
+  }
 }

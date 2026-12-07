@@ -7,6 +7,7 @@ import { logout } from '../login/actions';
 const ITEMS: (NavItem & { module: Module })[] = [
   { href: '/', label: 'Overview', module: 'overview', group: 'Dashboard' },
   { href: '/amazon', label: 'Amazon Management', module: 'amazon', group: 'Channels' },
+  { href: '/planner', label: 'Shipment Planner', module: 'amazon', group: 'Channels' },
   { href: '/blinkit', label: 'Blinkit Management', module: 'blinkit', group: 'Channels' },
   { href: '/planning', label: 'Main Purchase Planning', module: 'planning', group: 'Decisions' },
   { href: '/manufacturing', label: 'Manufacturing Orders', module: 'manufacturing', group: 'Decisions' },

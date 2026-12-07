@@ -4,7 +4,7 @@ import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { computePlan, listDecisionRows, listRuns } from '@/lib/services/planning';
 import { Badge, Card, Notice, PRIORITY_TONE, PageHeader, Stat, Tabs, btnCls } from '@/components/ui';
-import { fmt, money, today } from '@/lib/cn';
+import { fmt, today } from '@/lib/cn';
 import { LiveTable, type LiveRow } from './live-table';
 import { DecisionTable } from './decision-table';
 import { FreezeButton } from './freeze-button';
@@ -32,7 +32,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
     .map(r => ({ id: r.productId, sku: r.sku, name: r.name, upc: r.upc, priority: r.priority, overstock: r.overstock, stockRecorded: r.stockRecorded, sourcing: r.inputs.product.sourcing,
       fg: r.fgStock, reserved: r.reservedStock, incoming: r.confirmedIncoming, netAvailable: r.netAvailable, amazon: Math.round(r.amazonRequirement), blinkit: Math.round(r.blinkitRequirement), other: Math.round(r.otherRequirement), gross: Math.round(r.grossRequirement),
       projected: Math.round(r.projectedDemand), safety: Math.round(r.safetyStock), netReq: Math.round(r.netRequirement), recommended: r.recommendedQty, purchase: r.recommendedPurchase, manufacture: r.recommendedManufacture,
-      value: r.estValue, velocity: r.dailyDemand, leadTime: r.leadTimeDays }));
+      velocity: r.dailyDemand, leadTime: r.leadTimeDays }));
   const rec = live.filter(r => r.recommended > 0);
   const noStock = rec.filter(r => !r.stockRecorded).length;
   const s = data.plan?.settings;
@@ -60,7 +60,6 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
           <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
             <Stat label="SKUs to order" value={fmt(rec.length)} />
             <Stat label="Units required" value={fmt(rec.reduce((a, r) => a + r.recommended, 0))} />
-            <Stat label="Estimated value" value={money(rec.reduce((a, r) => a + (r.value ?? 0), 0))} />
             {(['Critical', 'Urgent', 'Normal'] as const).map(p => <Stat key={p} label={p} value={fmt(rec.filter(r => r.priority === p).length)} tone={p === 'Critical' ? 'red' : p === 'Urgent' ? 'amber' : undefined} href={`/planning?priority=${p}`} />)}
           </div>
           <LiveTable rows={live} initialPriority={priority} />

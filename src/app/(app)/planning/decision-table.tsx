@@ -4,7 +4,7 @@ import { useState, useTransition } from 'react';
 import { DataTable, type Col } from '@/components/data-table';
 import { Badge, Notice, PRIORITY_TONE, StatusBadge, btnCls, inputCls } from '@/components/ui';
 import { TraceButton } from '@/components/trace-dialog';
-import { fmt, money } from '@/lib/cn';
+import { fmt } from '@/lib/cn';
 import type { DecisionRow } from '@/lib/services/planning';
 import { bulkDecideAction, createOrdersAction, decideAction, traceAction } from './actions';
 
@@ -41,7 +41,6 @@ export function DecisionTable({ rows, canApprove, canOrder }: { rows: DecisionRo
     { key: 'projectedDemand', label: 'Demand', num: true },
     { key: 'netRequirement', label: 'Net req', num: true },
     { key: 'recommendedQty', label: 'System rec.', num: true, render: r => <b>{fmt(r.recommendedQty)}</b> },
-    { key: 'estValue', label: 'Est. value', num: true, render: r => money(r.estValue) },
     { key: 'status', label: 'Decision', filter: true, render: r => <span className="flex items-center gap-1"><StatusBadge s={r.status} />{r.ordered && <Badge tone="violet">on order</Badge>}</span> },
     { key: 'qty', label: 'Approved qty', sortable: false, value: r => r.approvedQty ?? '', render: r => {
       const e = get(r), n = Number(e.qty);

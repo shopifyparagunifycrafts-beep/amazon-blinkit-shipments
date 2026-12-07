@@ -4,7 +4,7 @@ import { getDb } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { listSettingRows, saveSettings } from '@/lib/services/settings';
 
-const ENUMS: Record<string, string[]> = { 'planning.safety_mode': ['days', 'fixed', 'max'], 'planning.valuation_basis': ['unit_cost', 'landing_rate', 'mrp'] };
+const ENUMS: Record<string, string[]> = { 'planning.safety_mode': ['days', 'fixed', 'max'] };
 
 /** Super Admin only. Each value must keep the type of the stored setting; the whole result is validated before saving. */
 export async function saveSettingsAction(changes: Record<string, string | boolean>) {

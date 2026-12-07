@@ -6,6 +6,8 @@ import { canChangeRestriction, assertCan } from '@/lib/auth/permissions';
 import { today } from '@/lib/cn';
 import { loadSettings } from '@/lib/services/settings';
 import { amazonPlanRows, createShipment, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
+import { analyseShipmentFile, commitShipmentFile, createShipmentBySku, editShipmentLine, type ShipPreview } from '@/lib/services/shipments';
+import { readUploadedFile } from '@/lib/upload';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
@@ -87,5 +89,49 @@ export async function addRestrictionAction(sku: string, reason: string) {
       await setRestriction(tx, u.id, p.id, true, reason.trim().slice(0, 300) || null);
     });
     done();
+  });
+}
+
+// ---- manual shipment creation, shipment files and edits ------------------------------------------------
+
+export async function createShipmentBySkuAction(input: { ref: string; appointmentDate?: string | null; items: { sku: string; qty: number }[] }) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!Array.isArray(input.items) || input.items.length > 500) throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, tx => createShipmentBySku(tx, u.id, { ref: String(input.ref ?? '').slice(0, 60), appointmentDate: date(input.appointmentDate), items: input.items.map(i => ({ sku: String(i.sku ?? '').slice(0, 80), qty: Number(i.qty) })) }));
+    done(); return r;
+  });
+}
+
+export async function previewShipmentFileAction(fd: FormData) {
+  return guarded<ShipPreview>(async () => {
+    await requireAccess('amazon', 'write');
+    const { buf, name, override } = await readUploadedFile(fd);
+    return getDb().tx(null, tx => analyseShipmentFile(tx, buf, name, override, String(fd.get('defaultRef') ?? '').slice(0, 60)));
+  });
+}
+
+export async function commitShipmentFileAction(fd: FormData) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    const { buf, name, override } = await readUploadedFile(fd);
+    const r = await getDb().tx(u.id, async tx => {
+      const a = await analyseShipmentFile(tx, buf, name, override, String(fd.get('defaultRef') ?? '').slice(0, 60));
+      if (a.sha256 !== fd.get('expectedSha')) throw new Error('The file is different from the one you checked. Check it again.');
+      return commitShipmentFile(tx, u.id, a);
+    });
+    done(); revalidatePath('/planner'); return r;
+  });
+}
+
+export async function editShipmentLineAction(itemId: string, e: { qty?: number | null; apptDate?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!uuid.test(itemId)) throw new Error('Invalid request');
+    const d = (v: string | null | undefined) => { if (v === undefined) return undefined; if (v === null || v === '') return null; const x = date(v); if (!x) throw new Error('Enter valid dates'); return x; };
+    const qty = e.qty == null || (e.qty as unknown) === '' ? null : Math.round(Number(e.qty));
+    if (qty != null && !Number.isFinite(qty)) throw new Error('Quantity must be a number');
+    await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate) }, today()));
+    done(); revalidatePath('/planner');
   });
 }

@@ -38,7 +38,7 @@ export function PlanTable({ rows, canWrite, initialQuery }: { rows: PlanRow[]; c
       ? <input className={`${inputCls} w-24 text-right`} inputMode="numeric" value={adj[r.id] ?? ''} placeholder={String(r.rec)} onChange={e => setAdj(a => ({ ...a, [r.id]: e.target.value.replace(/[^\d]/g, '') }))} aria-label={`Adjusted qty ${r.sku}`} />
       : <span className="num">{fmt(qtyOf(r))}</span> },
     { key: 'adjBoxes', label: 'Adj. boxes', num: true, value: r => (r.boxQty > 0 ? Math.ceil(qtyOf(r) / r.boxQty) : 0) },
-    { key: 'hsn', label: 'HSN' }, { key: 'declared', label: 'Declared value', num: true },
+    { key: 'hsn', label: 'HSN' },
     { key: 'restricted', label: 'Restricted', value: r => (r.restricted ? 'Yes' : 'No'), filter: true },
     { key: 'needs', label: 'Needs shipment', value: r => (r.rec > 0 ? 'Yes' : 'No'), filter: true },
   ];

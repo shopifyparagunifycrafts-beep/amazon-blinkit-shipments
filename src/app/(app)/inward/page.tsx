@@ -4,7 +4,7 @@ import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { listInward } from '@/lib/services/warehouse';
 import { Badge, PageHeader, Pager, SimpleTable, Stat, btnCls, inputCls } from '@/components/ui';
-import { fmt, money, today } from '@/lib/cn';
+import { fmt, today } from '@/lib/cn';
 import { InwardForm } from './inward-form';
 
 const one = (v: string | string[] | undefined) => { const x = Array.isArray(v) ? v[0] : v; return x && x.trim() ? x.trim() : undefined; };
@@ -29,8 +29,8 @@ export default async function Inward({ searchParams }: { searchParams: Promise<R
         <button className={btnCls('primary')} type="submit">Filter</button><Link className={btnCls('ghost')} href="/inward">Clear</Link>
       </form>
       <div className="rounded-lg border border-border bg-panel">
-        <SimpleTable head={[{ label: 'Date' }, { label: 'SKU' }, { label: 'Qty', num: true }, { label: 'Amount', num: true }, { label: 'Source' }, { label: 'Remarks' }, { label: 'Stock effect' }, { label: 'By' }]} empty={d.list.rows.length ? undefined : 'No inward records match.'}>
-          {d.list.rows.map((r: any) => <tr key={r.id}><td className="whitespace-nowrap">{r.date}</td><td className="font-medium">{r.sku}</td><td className="num">{fmt(r.qty)}</td><td className="num">{money(r.amount)}</td><td>{r.source ?? ''}</td><td className="max-w-64 truncate" title={r.remarks ?? ''}>{r.remarks ?? ''}</td>
+        <SimpleTable head={[{ label: 'Date' }, { label: 'SKU' }, { label: 'Qty', num: true }, { label: 'Source' }, { label: 'Remarks' }, { label: 'Stock effect' }, { label: 'By' }]} empty={d.list.rows.length ? undefined : 'No inward records match.'}>
+          {d.list.rows.map((r: any) => <tr key={r.id}><td className="whitespace-nowrap">{r.date}</td><td className="font-medium">{r.sku}</td><td className="num">{fmt(r.qty)}</td><td>{r.source ?? ''}</td><td className="max-w-64 truncate" title={r.remarks ?? ''}>{r.remarks ?? ''}</td>
             <td>{r.posted ? <Badge tone="green">added to stock</Badge> : <Badge tone="gray" >history only</Badge>}</td><td>{r.by ?? ''}</td></tr>)}
         </SimpleTable>
         <Pager page={page} pages={d.list.pages} total={d.list.total} makeHref={qs} />

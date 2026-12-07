@@ -11,7 +11,7 @@ const REPORTS: { kind: string; module: Module; title: string; desc: string }[] =
   { kind: 'amazon-shipments', module: 'amazon', title: 'Amazon shipments register', desc: 'All shipment lines with appointment, status and dispatch / delivery dates.' },
   { kind: 'blinkit-sto', module: 'blinkit', title: 'Blinkit STO register', desc: 'Every STO line with quantities, status, priority and appointment expiry.' },
   { kind: 'blinkit-alerts', module: 'blinkit', title: 'Blinkit alerts', desc: 'Low stock, unfulfilled, overdue, expired, short-dispatch and cancelled lines.' },
-  { kind: 'stock-report', module: 'warehouse', title: 'Factory stock & valuation', desc: 'On hand, reserved and available per SKU, valued on the basis chosen in Settings.' },
+  { kind: 'stock-report', module: 'warehouse', title: 'Factory stock', desc: 'On hand, reserved and available per SKU.' },
   { kind: 'inward', module: 'inward', title: 'Inward register', desc: 'All goods-in records, including whether each one changed stock.' },
   { kind: 'manufacturing-orders', module: 'manufacturing', title: 'Manufacturing & purchase orders', desc: 'Ordered, received and outstanding quantities per order line.' },
   { kind: 'sku-master', module: 'sku_master', title: 'SKU Master', desc: 'All SKUs with identifiers, packing, lead times, costs and stock — can be edited and re-imported.' },

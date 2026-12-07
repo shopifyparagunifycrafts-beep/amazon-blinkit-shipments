@@ -68,7 +68,7 @@ export async function traceAction(kind: 'live' | 'frozen', id: string) {
       if (kind === 'frozen') return recommendationTrace(tx, id);
       const { rows } = await computePlan(tx, today(), undefined, id);
       const r = rows[0]; if (!r) throw new Error('SKU not found');
-      return { sku: r.sku, name: r.name, recommended: r.recommendedQty, trace: r.trace, note: r.valuationNote };
+      return { sku: r.sku, name: r.name, recommended: r.recommendedQty, trace: r.trace };
     });
   });
 }

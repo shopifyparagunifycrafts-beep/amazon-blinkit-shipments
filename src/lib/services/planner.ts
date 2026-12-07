@@ -1,0 +1,228 @@
+import type { Tx } from '../db/types';
+import { normSku, normId } from '../engine/normalize';
+import type { Settings } from '../engine/settings';
+import { amazonPlanRows } from './amazon';
+import { KIND_LABEL, detectMapping, extract, readTable, type Mapping, type PlannerKind, type Rec, type Table } from '../import/planner-file';
+import { sha256 } from '../import/common';
+import { audit } from './audit';
+
+// ---------------------------------------------------------------- matching
+
+/** SKU → product id, plus ASIN / UPC / item-code / alias → product id. Everything is matched ignoring case and spaces. */
+export async function productIndex(tx: Tx) {
+  const [ps, ids] = await Promise.all([
+    tx.query<{ id: string; sku: string; display_sku: string | null }>(`select id, sku, display_sku from products`),
+    tx.query<{ product_id: string; value: string }>(`select product_id, upper(value) value from sku_identifiers`),
+  ]);
+  const bySku = new Map(ps.map(p => [p.sku, p.id]));
+  const byId = new Map(ids.map(i => [i.value, i.product_id]));
+  const name = new Map(ps.map(p => [p.id, p.display_sku ?? p.sku]));
+  const resolve = (r: { sku: string | null; asin: string | null; upc: string | null }): string | null => {
+    const s = normSku(r.sku); if (s && bySku.has(s)) return bySku.get(s)!;
+    for (const v of [r.asin, r.upc, r.sku]) { const n = normId(v)?.toUpperCase(); if (n && byId.has(n)) return byId.get(n)!; }
+    return null;
+  };
+  return { resolve, name };
+}
+
+// ---------------------------------------------------------------- analysis (shared by preview and commit)
+
+export interface Item { productId: string; sku: string; v: number | null; v7: number | null; v15: number | null; v30: number | null; transit: number; fc: string }
+export interface Analysis {
+  kind: PlannerKind; fileName: string; sha256: string; sheet: string; headerRow: number;
+  columns: { index: number; name: string }[]; mapping: Mapping;
+  rowsRead: number; matchedSkus: number; combined: number; units: number;
+  unmatched: { row: number; value: string }[]; unmatchedCount: number; bad: { row: number; reason: string }[]; badCount: number;
+  sample: { sku: string; v: string }[]; items: Item[]; problems: string[]; empty: boolean;
+  /** SKUs that are not in the file but currently have sales / stock — they become 0 when “missing = 0” is chosen. */
+  missing: number;
+}
+export type PreviewOut = Omit<Analysis, 'items'>;
+
+const add = (a: number | null, b: number | null) => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
+
+export async function analyse(tx: Tx, kind: PlannerKind, buf: Buffer, fileName: string, override: Partial<Record<keyof Mapping, number | null>> = {}): Promise<Analysis> {
+  const t: Table = readTable(buf);
+  const mapping = { ...detectMapping(kind, t.headers, t.rows), ...override } as Mapping;
+  const problems: string[] = [];
+  if (mapping.sku === null && mapping.asin === null && mapping.upc === null) problems.push('Choose which column holds the SKU (or ASIN).');
+  if (kind === 'sales_all') { if (mapping.v7 === null && mapping.v15 === null && mapping.v30 === null) problems.push('Choose at least one sales column (7, 15 or 30 days).'); }
+  else if (kind === 'sales7' || kind === 'sales15' || kind === 'sales30' || kind === 'inventory') { if (mapping.value === null) problems.push(kind === 'inventory' ? 'Choose the stock quantity column.' : 'Choose the units-sold column.'); }
+  const { recs, bad } = problems.length ? { recs: [] as Rec[], bad: [] } : extract(kind, t, mapping);
+  const idx = await productIndex(tx);
+
+  const unmatched: { row: number; value: string }[] = []; let unmatchedCount = 0; let combined = 0;
+  const map = new Map<string, Item>();
+  for (const r of recs) {
+    const pid = idx.resolve(r);
+    if (!pid) { unmatchedCount++; if (unmatched.length < 40) unmatched.push({ row: r.rowNo, value: r.sku ?? r.asin ?? r.upc ?? '?' }); continue; }
+    const fc = (kind === 'inventory' ? (r.fc ?? 'UPLOAD') : '').toUpperCase();
+    const key = pid + '|' + fc; const cur = map.get(key);
+    if (cur) { combined++; cur.v = add(cur.v, r.value); cur.v7 = add(cur.v7, r.v7); cur.v15 = add(cur.v15, r.v15); cur.v30 = add(cur.v30, r.v30); cur.transit += r.transit ?? 0; }
+    else map.set(key, { productId: pid, sku: idx.name.get(pid) ?? '', v: r.value, v7: r.v7, v15: r.v15, v30: r.v30, transit: r.transit ?? 0, fc });
+  }
+  const items = [...map.values()];
+  const matchedSkus = new Set(items.map(i => i.productId)).size;
+  const units = items.reduce((a, i) => a + (i.v ?? 0) + (i.v7 ?? 0) + (i.v15 ?? 0) + (i.v30 ?? 0), 0);
+  if (!problems.length && !recs.length) problems.push('The file has no data rows under the headings.');
+  if (!problems.length && !items.length) problems.push('None of the SKUs in this file match the SKU Master. Check the SKU column choice, or add the SKUs first (SKU Master → Import).');
+  const ids = [...new Set(items.map(i => i.productId))];
+  const missing = kind === 'shipments' || !ids.length ? 0
+    : kind === 'inventory' ? (await tx.query<{ n: number }>(`select count(distinct product_id)::int n from amazon_fba_stock where snapshot_date = (select max(snapshot_date) from amazon_fba_stock) and ending_balance + in_transit_between_fc > 0 and product_id <> all($1::uuid[])`, [ids]))[0].n
+    : (await amazonProductIds(tx)).filter(id => !ids.includes(id)).length;
+  return {
+    kind, fileName, sha256: sha256(buf), sheet: t.sheet, headerRow: t.headerRow, columns: t.headers.map((name, index) => ({ index, name: name || `(column ${index + 1})` })), mapping,
+    rowsRead: recs.length + bad.length, matchedSkus, combined, units, unmatched, unmatchedCount, bad: bad.slice(0, 30).map(b => ({ row: b.rowNo, reason: b.reason })), badCount: bad.length,
+    sample: items.slice(0, 8).map(i => ({ sku: i.sku, v: kind === 'sales_all' ? `${i.v7 ?? '–'} / ${i.v15 ?? '–'} / ${i.v30 ?? '–'}` : kind === 'inventory' ? `${i.v ?? 0}${i.fc !== 'UPLOAD' ? ` @ ${i.fc}` : ''}` : String(i.v ?? 0) })),
+    items, problems, empty: !items.length, missing,
+  };
+}
+
+// ---------------------------------------------------------------- commit
+
+export interface CommitOpts { actor: string; date: string; replaceMissing: boolean; fileName: string; sha256: string }
+export interface CommitResult { updated: number; zeroed: number; carried: number; uploadId: string }
+
+async function amazonProductIds(tx: Tx): Promise<string[]> {
+  return (await tx.query<{ id: string }>(`select p.id from products p where p.active and (p.sold_on_amazon or exists (select 1 from amazon_sales_snapshots s where s.product_id = p.id) or exists (select 1 from amazon_fba_stock f where f.product_id = p.id))`)).map(r => r.id);
+}
+
+/** Writes one row per SKU into amazon_sales_snapshots for `date`. A window the file does not cover keeps its previous value. */
+async function writeSales(tx: Tx, rows: { pid: string; v7: number | null; v15: number | null; v30: number | null }[], date: string, source: string) {
+  for (let i = 0; i < rows.length; i += 1000) {
+    await tx.query(`
+      insert into amazon_sales_snapshots (product_id, snapshot_date, sales_7d, sales_15d, sales_30d, source)
+      select x.pid::uuid, $2::date, coalesce(x.v7, p.sales_7d, 0), coalesce(x.v15, p.sales_15d, 0), coalesce(x.v30, p.sales_30d, 0), $3
+        from jsonb_to_recordset($1::jsonb) as x(pid text, v7 numeric, v15 numeric, v30 numeric)
+        left join lateral (select s.sales_7d, s.sales_15d, s.sales_30d from amazon_sales_snapshots s where s.product_id = x.pid::uuid and s.snapshot_date <= $2::date order by s.snapshot_date desc limit 1) p on true
+      on conflict (product_id, snapshot_date) do update set sales_7d = excluded.sales_7d, sales_15d = excluded.sales_15d, sales_30d = excluded.sales_30d, source = excluded.source`,
+      [JSON.stringify(rows.slice(i, i + 1000)), date, source]);
+  }
+}
+
+export async function commitFile(tx: Tx, a: Analysis, o: CommitOpts): Promise<CommitResult> {
+  if (a.problems.length) throw new Error(a.problems[0]);
+  let updated = 0, zeroed = 0, carried = 0;
+  const source = `upload:${o.fileName}`.slice(0, 200);
+  if (a.kind === 'inventory') {
+    const [{ max }] = await tx.query<{ max: string | null }>(`select max(snapshot_date)::text max from amazon_fba_stock`);
+    if (max && o.date < max) throw new Error(`The stock date ${o.date} is older than the current stock (${max}). Use ${max} or a later date.`);
+    const ids = [...new Set(a.items.map(i => i.productId))];
+    await tx.query(`delete from amazon_fba_stock where snapshot_date = $1::date and product_id = any($2::uuid[])`, [o.date, ids]);
+    if (o.replaceMissing && max === o.date) zeroed = (await tx.query(`delete from amazon_fba_stock where snapshot_date = $1::date and product_id <> all($2::uuid[]) returning 1`, [o.date, ids])).length;
+    else if (o.replaceMissing) zeroed = (await tx.query(`select 1 from amazon_fba_stock where snapshot_date = $1::date and ending_balance + in_transit_between_fc > 0 and product_id <> all($2::uuid[])`, [max ?? o.date, ids])).length;
+    if (!o.replaceMissing && max && max < o.date) carried = (await tx.query(`insert into amazon_fba_stock (snapshot_date, product_id, fc_code, in_transit_between_fc, ending_balance)
+        select $1::date, product_id, fc_code, in_transit_between_fc, ending_balance from amazon_fba_stock where snapshot_date = $2::date and product_id <> all($3::uuid[]) returning 1`, [o.date, max, ids])).length;
+    for (let i = 0; i < a.items.length; i += 1000) {
+      await tx.query(`insert into amazon_fba_stock (snapshot_date, product_id, fc_code, in_transit_between_fc, ending_balance)
+        select $2::date, x.pid::uuid, x.fc, x.tr, x.q from jsonb_to_recordset($1::jsonb) as x(pid text, fc text, tr int, q int)
+        on conflict (snapshot_date, product_id, fc_code) do update set in_transit_between_fc = excluded.in_transit_between_fc, ending_balance = excluded.ending_balance`,
+        [JSON.stringify(a.items.slice(i, i + 1000).map(x => ({ pid: x.productId, fc: x.fc, tr: Math.round(x.transit), q: Math.round(x.v ?? 0) }))), o.date]);
+    }
+    updated = ids.length;
+  } else {
+    const w = a.kind === 'sales7' ? 'v7' : a.kind === 'sales15' ? 'v15' : a.kind === 'sales30' ? 'v30' : null;
+    const rows = a.items.map(i => ({ pid: i.productId, v7: w === 'v7' ? i.v : i.v7, v15: w === 'v15' ? i.v : i.v15, v30: w === 'v30' ? i.v : i.v30 }));
+    if (o.replaceMissing) {
+      const have = new Set(rows.map(r => r.pid));
+      const zeros = (await amazonProductIds(tx)).filter(id => !have.has(id));
+      const z = (on: boolean) => (on ? 0 : null);
+      const cover = { v7: w === 'v7' || (w === null && a.mapping.v7 !== null), v15: w === 'v15' || (w === null && a.mapping.v15 !== null), v30: w === 'v30' || (w === null && a.mapping.v30 !== null) };
+      for (const pid of zeros) rows.push({ pid, v7: z(cover.v7), v15: z(cover.v15), v30: z(cover.v30) });
+      zeroed = zeros.length;
+    }
+    await writeSales(tx, rows, o.date, source);
+    updated = a.items.length;
+  }
+  const [u] = await tx.query<{ id: string }>(`insert into planner_uploads (kind, file_name, file_sha256, snapshot_date, rows_read, skus_matched, rows_unmatched, rows_invalid, summary, created_by) values ($1,$2,$3,$4::date,$5,$6,$7,$8,$9::jsonb,$10::uuid) returning id`,
+    [a.kind, o.fileName.slice(0, 200), o.sha256, o.date, a.rowsRead, a.matchedSkus, a.unmatchedCount, a.badCount, JSON.stringify({ updated, zeroed, carried, replaceMissing: o.replaceMissing, mapping: a.mapping, unmatched: a.unmatched.slice(0, 20).map(x => x.value) }), o.actor]);
+  await audit(tx, o.actor, 'upload', 'planner_upload', u.id, null, { kind: a.kind, file: o.fileName, date: o.date, updated, zeroed });
+  return { updated, zeroed, carried, uploadId: u.id };
+}
+
+// ---------------------------------------------------------------- manual edit
+
+export interface ManualEdit { s7?: number | null; s15?: number | null; s30?: number | null; stock?: number | null }
+
+/** Manual correction of one SKU's sales and/or stock. Old and new values go to the audit log. */
+export async function manualAdjust(tx: Tx, actor: string, productId: string, e: ManualEdit, today: string) {
+  const [p] = await tx.query<{ display_sku: string | null; sku: string }>(`select display_sku, sku from products where id = $1::uuid`, [productId]);
+  if (!p) throw new Error('SKU not found');
+  const before: Record<string, number> = {}; const after: Record<string, number> = {};
+  if (e.s7 != null || e.s15 != null || e.s30 != null) {
+    const [cur] = await tx.query<any>(`select sales_7d::float a, sales_15d::float b, sales_30d::float c from amazon_sales_snapshots where product_id = $1::uuid order by snapshot_date desc limit 1`, [productId]);
+    before.s7 = cur?.a ?? 0; before.s15 = cur?.b ?? 0; before.s30 = cur?.c ?? 0;
+    await writeSales(tx, [{ pid: productId, v7: e.s7 ?? null, v15: e.s15 ?? null, v30: e.s30 ?? null }], today, 'manual');
+    after.s7 = e.s7 ?? before.s7; after.s15 = e.s15 ?? before.s15; after.s30 = e.s30 ?? before.s30;
+  }
+  if (e.stock != null) {
+    const [{ max }] = await tx.query<{ max: string | null }>(`select max(snapshot_date)::text max from amazon_fba_stock`);
+    const d = max ?? today;
+    const [cur] = await tx.query<{ n: number }>(`select coalesce(sum(ending_balance + in_transit_between_fc),0)::int n from amazon_fba_stock where product_id = $1::uuid and snapshot_date = $2::date`, [productId, d]);
+    before.stock = cur.n;
+    await tx.query(`delete from amazon_fba_stock where product_id = $1::uuid and snapshot_date = $2::date`, [productId, d]);
+    await tx.query(`insert into amazon_fba_stock (snapshot_date, product_id, fc_code, in_transit_between_fc, ending_balance) values ($2::date, $1::uuid, 'MANUAL', 0, $3)`, [productId, d, Math.round(e.stock)]);
+    after.stock = Math.round(e.stock);
+  }
+  await audit(tx, actor, 'manual_edit', 'planner', productId, { sku: p.display_sku ?? p.sku, ...before }, { sku: p.display_sku ?? p.sku, ...after });
+}
+
+// ---------------------------------------------------------------- planner rows
+
+export interface PlannerOpts { w7?: number; w15?: number; w30?: number; cover?: number }
+export type PlannerStatus = 'Out of stock' | 'Send now' | 'Send' | 'OK' | 'Excess' | 'No sales' | 'Restricted';
+export interface PlannerRow {
+  id: string; sku: string; asin: string | null; name: string | null; boxQty: number; restricted: boolean;
+  s7: number; s15: number; s30: number; d7: number; d15: number; d30: number; daily: number; trend: 'Rising' | 'Falling' | 'Steady' | 'No sales';
+  stock: number; transit: number; planned: number; pipeline: number; coverNow: number | null; coverPipe: number | null;
+  required: number; suggested: number; boxes: number; status: PlannerStatus; ships: string;
+}
+
+/** Weights are shares of the blended rate; they are normalised so they always add up to 1. */
+export function plannerSettings(base: Settings, o: PlannerOpts): Settings {
+  const s = structuredClone(base);
+  const w = [o.w7 ?? s.velocity.w7, o.w15 ?? s.velocity.w15, o.w30 ?? s.velocity.w30].map(x => (Number.isFinite(x) && x >= 0 ? x : 0));
+  const sum = w[0] + w[1] + w[2];
+  if (sum > 0) { s.velocity.w7 = w[0] / sum; s.velocity.w15 = w[1] / sum; s.velocity.w30 = w[2] / sum; }
+  if (o.cover != null && Number.isFinite(o.cover) && o.cover > 0) s.amazon.coverDays = Math.min(365, Math.round(o.cover));
+  return s;
+}
+
+export async function plannerRows(tx: Tx, s: Settings): Promise<PlannerRow[]> {
+  const [rows, refs] = await Promise.all([
+    amazonPlanRows(tx, s),
+    tx.query<{ product_id: string; refs: string }>(`select i.product_id, string_agg(sh.shipment_ref || ' ' || i.qty || (case when i.status='dispatched' then ' (on the way)' else ' (planned)' end), ', ' order by sh.shipment_ref) refs
+        from amazon_shipment_items i join amazon_shipments sh on sh.id = i.shipment_id where i.status in ('planned','dispatched') group by 1`),
+  ]);
+  const ships = new Map(refs.map(r => [r.product_id, r.refs]));
+  return rows.map(r => {
+    const d7 = r.sales7 / 7, d15 = r.sales15 / 15, d30 = r.sales30 / 30;
+    const daily = r.dailyVelocity;
+    const pipeline = r.fbaSellable + r.inTransitQty + r.plannedQty;
+    const coverNow = daily > 0 ? r.fbaSellable / daily : null, coverPipe = daily > 0 ? pipeline / daily : null;
+    const trend: PlannerRow['trend'] = r.sales7 + r.sales15 + r.sales30 === 0 ? 'No sales' : d7 > d30 * 1.2 + 1e-9 ? 'Rising' : d7 < d30 * 0.8 - 1e-9 ? 'Falling' : 'Steady';
+    let status: PlannerStatus;
+    if (r.restricted) status = 'Restricted';
+    else if (daily <= 0) status = 'No sales';
+    else if (r.fbaSellable <= 0 && r.recommendedQty > 0) status = 'Out of stock';
+    else if (r.recommendedQty > 0) status = coverNow! < s.planning.criticalCoverDays ? 'Send now' : 'Send';
+    else if (coverPipe! > s.amazon.coverDays * 2) status = 'Excess';
+    else status = 'OK';
+    return { id: r.productId, sku: r.sku, asin: r.asin, name: r.name, boxQty: r.boxQty, restricted: r.restricted, s7: r.sales7, s15: r.sales15, s30: r.sales30, d7, d15, d30, daily, trend,
+      stock: r.fbaSellable, transit: r.inTransitQty, planned: r.plannedQty, pipeline, coverNow, coverPipe, required: r.required, suggested: r.recommendedQty, boxes: r.recommendedBoxes, status, ships: ships.get(r.productId) ?? '' };
+  });
+}
+
+export async function openShipments(tx: Tx) {
+  return tx.query<{ ref: string; appt: string | null; lines: number; units: number; planned: number; transit: number }>(`
+    select s.shipment_ref ref, s.appointment_date::text appt, count(*)::int lines, sum(i.qty)::int units,
+           coalesce(sum(i.qty) filter (where i.status='planned'),0)::int planned, coalesce(sum(i.qty) filter (where i.status='dispatched'),0)::int transit
+      from amazon_shipments s join amazon_shipment_items i on i.shipment_id = s.id
+     where i.status in ('planned','dispatched') group by s.id, s.shipment_ref, s.appointment_date order by s.appointment_date desc nulls last, s.shipment_ref desc limit 50`);
+}
+
+export async function lastUploads(tx: Tx) {
+  return tx.query<{ kind: string; file_name: string; snapshot_date: string; created_at: string; skus_matched: number; rows_unmatched: number }>(`
+    select distinct on (kind) kind, file_name, snapshot_date::text, created_at::text, skus_matched, rows_unmatched from planner_uploads order by kind, created_at desc`);
+}
+export { KIND_LABEL };

@@ -8,6 +8,7 @@ import { blinkitAlerts, listStoLines } from './blinkit';
 import { ALERT_LABEL } from '../alert-labels';
 import { SKU_TEMPLATE_HEADERS, listProducts } from './sku-master';
 import { factoryStock, listInward, listOrders } from './warehouse';
+import { plannerRows, plannerSettings } from './planner';
 
 /**
  * Export builders. Every export is recomputed on the server from the database — the browser never supplies figures,
@@ -30,13 +31,13 @@ export const EXPORTS: Record<string, ExportDef> = {
           { header: 'Amazon requirement', key: 'amz' }, { header: 'Blinkit requirement', key: 'bl' }, { header: 'Other requirement', key: 'oth' }, { header: 'Gross requirement', key: 'gross' },
           { header: 'Amazon in transit', key: 'azt' }, { header: 'Blinkit in transit', key: 'blt' },
           { header: 'Daily demand', key: 'dd' }, { header: 'Projected demand', key: 'proj' }, { header: 'Safety stock', key: 'safety' }, { header: 'Net requirement', key: 'netreq' },
-          { header: 'Recommended qty', key: 'rec' }, { header: 'Manufacture', key: 'manu' }, { header: 'Purchase', key: 'purch' }, { header: 'Est. value (INR)', key: 'val' },
+          { header: 'Recommended qty', key: 'rec' }, { header: 'Manufacture', key: 'manu' }, { header: 'Purchase', key: 'purch' },
           { header: 'Priority', key: 'prio' }, { header: 'Overstock', key: 'over' }, { header: 'FG stock recorded', key: 'rec_ok' },
         ],
         rows: rows.filter(r => r.recommendedQty > 0 || r.grossRequirement > 0 || r.fgStock > 0 || r.projectedDemand > 0).map(r => ({
           sku: r.sku, name: r.name, upc: r.upc, fg: r.fgStock, res: r.reservedStock, inc: r.confirmedIncoming, net: r.netAvailable, amz: n(r.amazonRequirement, 0), bl: n(r.blinkitRequirement, 0), oth: n(r.otherRequirement, 0), gross: n(r.grossRequirement, 0),
           azt: r.amazonInTransit, blt: r.blinkitInTransit, dd: n(r.dailyDemand), proj: n(r.projectedDemand, 0), safety: n(r.safetyStock, 0), netreq: n(r.netRequirement, 0),
-          rec: r.recommendedQty, manu: r.recommendedManufacture, purch: r.recommendedPurchase, val: n(r.estValue, 0), prio: r.priority, over: r.overstock ? 'Yes' : 'No', rec_ok: r.stockRecorded ? 'Yes' : 'No — treated as 0',
+          rec: r.recommendedQty, manu: r.recommendedManufacture, purch: r.recommendedPurchase, prio: r.priority, over: r.overstock ? 'Yes' : 'No', rec_ok: r.stockRecorded ? 'Yes' : 'No — treated as 0',
         })),
       }, {
         name: 'Settings used',
@@ -44,7 +45,7 @@ export const EXPORTS: Record<string, ExportDef> = {
         rows: [
           ['Velocity weights 7/15/30 d', `${settings.velocity.w7} / ${settings.velocity.w15} / ${settings.velocity.w30}`], ['Forecast period (days)', settings.planning.forecastDays],
           ['Safety days', settings.planning.safetyDays], ['Safety mode', settings.planning.safetyMode], ['Amazon cover days', settings.amazon.coverDays],
-          ['Default manufacturing lead time', settings.planning.defaultMfgLeadTimeDays], ['Default supplier lead time', settings.planning.defaultSupplierLeadTimeDays], ['Valuation basis', settings.planning.valuationBasis], ['As of', today()],
+          ['Default manufacturing lead time', settings.planning.defaultMfgLeadTimeDays], ['Default supplier lead time', settings.planning.defaultSupplierLeadTimeDays], ['As of', today()],
         ].map(([k, v]) => ({ k, v })),
       }];
     },
@@ -59,9 +60,9 @@ export const EXPORTS: Record<string, ExportDef> = {
         columns: [
           { header: 'SKU', key: 'sku', width: 22 }, { header: 'Name', key: 'name', width: 36 }, { header: 'Priority', key: 'prio' }, { header: 'Source', key: 'src' },
           { header: 'Net available', key: 'na' }, { header: 'Projected demand', key: 'pd' }, { header: 'Net requirement', key: 'nr' }, { header: 'System recommended', key: 'rec' },
-          { header: 'Decision', key: 'st' }, { header: 'Approved qty', key: 'aq' }, { header: 'Est. value (INR)', key: 'val' }, { header: 'Remarks', key: 'rem', width: 30 }, { header: 'Decided by', key: 'by' }, { header: 'Decided at', key: 'at', width: 20 }, { header: 'On order', key: 'ord' },
+          { header: 'Decision', key: 'st' }, { header: 'Approved qty', key: 'aq' }, { header: 'Remarks', key: 'rem', width: 30 }, { header: 'Decided by', key: 'by' }, { header: 'Decided at', key: 'at', width: 20 }, { header: 'On order', key: 'ord' },
         ],
-        rows: rows.map(r => ({ sku: r.sku, name: r.name, prio: r.priority, src: r.sourcing, na: r.netAvailable, pd: n(r.projectedDemand, 0), nr: n(r.netRequirement, 0), rec: r.recommendedQty, st: r.status, aq: r.approvedQty ?? '', val: n(r.estValue, 0), rem: r.remarks ?? '', by: r.decidedBy ?? '', at: r.decidedAt ?? '', ord: r.ordered ? 'Yes' : '' })),
+        rows: rows.map(r => ({ sku: r.sku, name: r.name, prio: r.priority, src: r.sourcing, na: r.netAvailable, pd: n(r.projectedDemand, 0), nr: n(r.netRequirement, 0), rec: r.recommendedQty, st: r.status, aq: r.approvedQty ?? '', rem: r.remarks ?? '', by: r.decidedBy ?? '', at: r.decidedAt ?? '', ord: r.ordered ? 'Yes' : '' })),
       }];
     },
   },
@@ -76,13 +77,13 @@ export const EXPORTS: Record<string, ExportDef> = {
       return [{
         name: 'Shipment plan',
         columns: [
-          { header: 'SKU', key: 'sku', width: 24 }, { header: 'ASIN', key: 'asin', width: 14 }, { header: 'Name', key: 'name', width: 34 }, { header: 'HSN', key: 'hsn' }, { header: 'Declared value', key: 'dv' },
+          { header: 'SKU', key: 'sku', width: 24 }, { header: 'ASIN', key: 'asin', width: 14 }, { header: 'Name', key: 'name', width: 34 }, { header: 'HSN', key: 'hsn' },
           { header: 'Box qty', key: 'box' }, { header: 'FBA stock (all)', key: 'fba' }, { header: 'FBA sellable', key: 'sell' }, { header: 'Sales 7d', key: 's7' }, { header: 'Sales 15d', key: 's15' }, { header: 'Sales 30d', key: 's30' },
           { header: 'Daily velocity', key: 'vel' }, { header: 'Recent shipment (planned)', key: 'planned' }, { header: 'In transit', key: 'transit' }, { header: 'Required qty', key: 'req' },
           { header: 'System qty', key: 'rec' }, { header: 'System boxes', key: 'boxes' }, ...(planId ? [{ header: 'Adjusted qty', key: 'aq' }, { header: 'Adjusted boxes', key: 'ab' }, { header: 'Remarks', key: 'rem', width: 28 }] : []), { header: 'Restricted', key: 'restr' },
         ],
         rows: rows.filter(r => r.needs || r.restricted || saved.has(r.productId)).map(r => { const a = saved.get(r.productId); return {
-          sku: r.sku, asin: r.asin ?? '', name: r.name ?? '', hsn: r.hsn ?? '', dv: n(r.declaredValue), box: r.boxQty, fba: r.fbaTotal, sell: r.fbaSellable, s7: r.sales7, s15: r.sales15, s30: r.sales30, vel: n(r.dailyVelocity),
+          sku: r.sku, asin: r.asin ?? '', name: r.name ?? '', hsn: r.hsn ?? '', box: r.boxQty, fba: r.fbaTotal, sell: r.fbaSellable, s7: r.sales7, s15: r.sales15, s30: r.sales30, vel: n(r.dailyVelocity),
           planned: r.plannedQty, transit: r.inTransitQty, req: n(r.required), rec: r.recommendedQty, boxes: r.recommendedBoxes, aq: a?.adjusted_qty ?? '', ab: a?.adjusted_boxes ?? '', rem: a?.remarks ?? '', restr: r.restricted ? 'Yes' : '' }; }),
       }];
     },
@@ -110,9 +111,9 @@ export const EXPORTS: Record<string, ExportDef> = {
         name: 'STO',
         columns: [{ header: 'Expected date', key: 'ex', width: 13 }, { header: 'Created date', key: 'cr', width: 13 }, { header: 'Warehouse', key: 'wh', width: 22 }, { header: 'SKU', key: 'sku', width: 24 }, { header: 'STO number', key: 'ro', width: 18 }, { header: 'Item code', key: 'ic' }, { header: 'HSN', key: 'hsn' },
           { header: 'UPC', key: 'upc', width: 16 }, { header: 'Description', key: 'desc', width: 36 }, { header: 'Qty required', key: 'req' }, { header: 'Dispatched', key: 'dis' }, { header: 'Received', key: 'rec' }, { header: 'Short', key: 'short' },
-          { header: 'Landing rate', key: 'lr' }, { header: 'MRP', key: 'mrp' }, { header: 'Total', key: 'tot' }, { header: 'Status', key: 'st' }, { header: 'Status blank in source', key: 'bl' }, { header: 'Priority', key: 'pr' }, { header: 'Appointment expiry', key: 'ap', width: 16 }],
+          { header: 'Landing rate', key: 'lr' }, { header: 'Status', key: 'st' }, { header: 'Status blank in source', key: 'bl' }, { header: 'Priority', key: 'pr' }, { header: 'Appointment expiry', key: 'ap', width: 16 }],
         rows: rows.map((r: any) => ({ ex: d(r.expected_date), cr: d(r.created_date), wh: r.warehouse ?? '', sku: r.sku, ro: r.ro_number, ic: r.item_code ?? '', hsn: r.hsn_code ?? '', upc: r.upc ?? '', desc: r.description ?? '', req: r.qty_required, dis: r.qty_dispatched, rec: r.qty_received,
-          short: r.short_dispatch, lr: r.landing_rate ?? '', mrp: r.mrp ?? '', tot: r.total_amount ?? '', st: r.status, bl: r.status_blank ? 'Yes' : '', pr: r.priority ?? '', ap: d(r.appointment_expiry) })),
+          short: r.short_dispatch, lr: r.landing_rate ?? '', st: r.status, bl: r.status_blank ? 'Yes' : '', pr: r.priority ?? '', ap: d(r.appointment_expiry) })),
       }];
     },
   },
@@ -130,7 +131,7 @@ export const EXPORTS: Record<string, ExportDef> = {
     async build(tx) {
       const rows = await listProducts(tx);
       const cols = [['SKU', 'sku', 24], ['Name', 'name', 36], ['UPC', 'upc', 18], ['ASIN', 'asin', 14], ['Item Code', 'itemCode', 14], ['HSN', 'hsn', 10], ['GST %', 'gst', 8], ['Box Qty', 'boxQty', 9], ['MOQ', 'moq', 8], ['Sourcing', 'sourcing', 12],
-        ['Mfg Lead Time (days)', 'mfgLead', 12], ['Supplier Lead Time (days)', 'supLead', 12], ['Safety Stock', 'safety', 11], ['Min Stock', 'minStock', 10], ['Unit Cost', 'unitCost', 10], ['Landing Rate', 'landing', 12], ['MRP', 'mrp', 9], ['Active', 'active', 8], ['FG Stock (set to)', 'fg', 14]] as const;
+        ['Mfg Lead Time (days)', 'mfgLead', 12], ['Supplier Lead Time (days)', 'supLead', 12], ['Safety Stock', 'safety', 11], ['Min Stock', 'minStock', 10], ['Landing Rate', 'landing', 12], ['Active', 'active', 8], ['FG Stock (set to)', 'fg', 14]] as const;
       return [{ name: 'SKU Master', columns: cols.map(([header, key, width]) => ({ header, key, width })),
         rows: rows.map(r => ({ ...r, active: r.active ? 'Y' : 'N' })) }];
     },
@@ -138,8 +139,8 @@ export const EXPORTS: Record<string, ExportDef> = {
   'sku-template': {
     module: 'sku_master', file: 'sku-master-template',
     async build() {
-      const keys = ['sku', 'name', 'upc', 'asin', 'item', 'hsn', 'gst', 'box', 'moq', 'src', 'mfg', 'sup', 'safe', 'min', 'cost', 'land', 'mrp', 'act', 'fg'];
-      const ex = ['EXAMPLE-SKU-1', 'Example product', '8901234567890', 'B0EXAMPLE1', '10222615', '73239390', 18, 12, 100, 'manufacture', 15, '', 200, 100, 85.5, 120, 399, 'Y', 500];
+      const keys = ['sku', 'name', 'upc', 'asin', 'item', 'hsn', 'gst', 'box', 'moq', 'src', 'mfg', 'sup', 'safe', 'min', 'land', 'act', 'fg'];
+      const ex = ['EXAMPLE-SKU-1', 'Example product', '8901234567890', 'B0EXAMPLE1', '10222615', '73239390', 18, 12, 100, 'manufacture', 15, '', 200, 100, 120, 'Y', 500];
       return [
         { name: 'SKU Master', columns: SKU_TEMPLATE_HEADERS.map((h, i) => ({ header: h, key: keys[i], width: Math.max(12, h.length + 2) })), rows: [Object.fromEntries(keys.map((k, i) => [k, ex[i]]))] },
         { name: 'Instructions', columns: [{ header: 'Column', key: 'c', width: 28 }, { header: 'Rule', key: 'r', width: 100 }], rows: [
@@ -171,16 +172,41 @@ export const EXPORTS: Record<string, ExportDef> = {
     },
   },
   'stock-report': {
-    module: 'warehouse', file: 'factory-stock-valuation',
+    module: 'warehouse', file: 'factory-stock',
     async build(tx) {
-      const settings = await loadSettings(tx);
-      const basis = settings.planning.valuationBasis;
       const stock = await factoryStock(tx);
-      const cost = new Map((await tx.query<any>('select id, unit_cost::float uc, landing_rate::float lr, mrp::float mrp from products')).map(r => [r.id, r]));
-      const rate = (id: string) => { const c = cost.get(id); return c ? (basis === 'unit_cost' ? c.uc : basis === 'mrp' ? c.mrp : c.lr) : null; };
-      return [{ name: 'Factory stock', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Name', key: 'name', width: 36 }, { header: 'On hand', key: 'oh' }, { header: 'Reserved', key: 'rs' }, { header: 'Available', key: 'av' }, { header: 'Rate used (INR)', key: 'rate' }, { header: 'Valuation basis', key: 'basis' }, { header: 'Value (INR)', key: 'val' }, { header: 'Stock record', key: 'rec' }, { header: 'Last movement', key: 'lm', width: 14 }],
-        rows: stock.map(r => { const rt = rate(r.id); return { sku: r.sku, name: r.name ?? '', oh: r.onHand, rs: r.reserved, av: r.available, rate: rt ?? '', basis: basis.replace('_', ' '), val: rt == null ? '' : Math.round(rt * r.onHand), rec: r.recorded ? 'Yes' : 'None', lm: r.lastMove ?? '' }; }) }];
+      return [{ name: 'Factory stock', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Name', key: 'name', width: 36 }, { header: 'On hand', key: 'oh' }, { header: 'Reserved', key: 'rs' }, { header: 'Available', key: 'av' }, { header: 'Stock record', key: 'rec' }, { header: 'Last movement', key: 'lm', width: 14 }],
+        rows: stock.map(r => { return { sku: r.sku, name: r.name ?? '', oh: r.onHand, rs: r.reserved, av: r.available, rec: r.recorded ? 'Yes' : 'None', lm: r.lastMove ?? '' }; }) }];
     },
+  },
+  'planner': {
+    module: 'amazon', file: 'shipment-planner',
+    async build(tx, q) {
+      const num = (k: string) => { const v = q.get(k); return v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined; };
+      const s = plannerSettings(await loadSettings(tx), { w7: num('w7'), w15: num('w15'), w30: num('w30'), cover: num('cover') });
+      const rows = await plannerRows(tx, s);
+      return [{
+        name: 'Shipment planner',
+        columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'ASIN', key: 'asin', width: 14 }, { header: 'Status', key: 'st' }, { header: 'Stock', key: 'stock' }, { header: 'In transit', key: 'tr' }, { header: 'Shipment created (not dispatched)', key: 'pl' }, { header: 'Total incl. shipments', key: 'tot' },
+          { header: 'Sales 7d', key: 's7' }, { header: 'Sales 15d', key: 's15' }, { header: 'Sales 30d', key: 's30' }, { header: 'Per day (weighted)', key: 'd' }, { header: 'Trend', key: 'tre' }, { header: 'Cover now (days)', key: 'c1' }, { header: 'Cover incl. shipments (days)', key: 'c2' },
+          { header: 'Suggested qty', key: 'sug' }, { header: 'Boxes', key: 'bx' }, { header: 'Box size', key: 'bs' }, { header: 'Shipments', key: 'sh', width: 40 }],
+        rows: rows.filter(r => r.suggested > 0 || r.stock > 0 || r.pipeline > 0 || r.daily > 0).map(r => ({ sku: r.sku, asin: r.asin ?? '', st: r.status, stock: r.stock, tr: r.transit, pl: r.planned, tot: r.pipeline, s7: r.s7, s15: r.s15, s30: r.s30, d: n(r.daily), tre: r.trend,
+          c1: r.coverNow == null ? '' : n(r.coverNow, 1), c2: r.coverPipe == null ? '' : n(r.coverPipe, 1), sug: r.suggested, bx: r.boxes, bs: r.boxQty, sh: r.ships })),
+      }, { name: 'Settings used', columns: [{ header: 'Setting', key: 'k', width: 30 }, { header: 'Value', key: 'v', width: 16 }],
+        rows: [['Weight 7 days', n(s.velocity.w7, 3)], ['Weight 15 days', n(s.velocity.w15, 3)], ['Weight 30 days', n(s.velocity.w30, 3)], ['Cover days', s.amazon.coverDays], ['Excluded FC codes', s.amazon.excludedFcCodes.join(', ')], ['As of', today()]].map(([k, v]) => ({ k, v })) }];
+    },
+  },
+  'planner-template-sales': {
+    module: 'amazon', file: 'sales-template',
+    async build() { return [{ name: 'Sales', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Units sold', key: 'u', width: 14 }], rows: [{ sku: 'EXAMPLE-SKU-1', u: 12 }, { sku: 'EXAMPLE-SKU-2', u: 0 }] }]; },
+  },
+  'planner-template-inventory': {
+    module: 'amazon', file: 'inventory-template',
+    async build() { return [{ name: 'Inventory', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Stock', key: 's', width: 12 }, { header: 'In transit', key: 't', width: 12 }, { header: 'FC', key: 'fc', width: 12 }], rows: [{ sku: 'EXAMPLE-SKU-1', s: 40, t: 0, fc: '' }] }]; },
+  },
+  'shipment-template': {
+    module: 'amazon', file: 'shipment-template',
+    async build() { return [{ name: 'Shipments', columns: [{ header: 'Shipment ID', key: 'r', width: 18 }, { header: 'SKU', key: 'sku', width: 24 }, { header: 'Qty', key: 'q', width: 10 }, { header: 'Appointment date', key: 'd', width: 16 }], rows: [{ r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-1', q: 60, d: '2026-12-20' }, { r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-2', q: 120, d: '2026-12-20' }] }]; },
   },
   'import-history': {
     module: 'import', file: 'import-history',

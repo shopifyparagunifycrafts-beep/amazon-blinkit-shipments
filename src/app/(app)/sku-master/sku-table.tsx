@@ -13,7 +13,7 @@ export function SkuTable({ rows, initialQuery }: { rows: SkuRow[]; initialQuery?
     { key: 'boxQty', label: 'Box qty', num: true }, { key: 'moq', label: 'MOQ', num: true },
     { key: 'sourcing', label: 'Sourcing', filter: true },
     { key: 'fg', label: 'FG stock', num: true, render: r => fmt(r.fg) }, { key: 'reserved', label: 'Reserved', num: true },
-    { key: 'unitCost', label: 'Unit cost', num: true }, { key: 'landing', label: 'Landing', num: true }, { key: 'mrp', label: 'MRP', num: true },
+    { key: 'landing', label: 'Landing rate', num: true },
     { key: 'channels', label: 'Channels', value: r => [r.amazon && 'Amazon', r.blinkit && 'Blinkit'].filter(Boolean).join(' · '), filter: true },
     { key: 'restricted', label: 'Restricted', value: r => (r.restricted ? 'Yes' : 'No'), filter: true, render: r => (r.restricted ? <Badge tone="red">restricted</Badge> : null) },
     { key: 'active', label: 'Status', value: r => (r.active ? 'Active' : 'Inactive'), filter: true },

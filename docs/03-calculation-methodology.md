@@ -61,7 +61,7 @@ Recommended        = max(0, Net Requirement) → raised to MOQ → rounded UP to
 
 **Priority** (all days are settings): *Critical* when something is recommended **and** (immediate demand exceeds net available stock, **or** cover = net available ÷ daily demand is below 7 days); *Urgent* when cover is below lead time + 7 days; *Normal* otherwise; *No Action* when nothing is recommended. *Overstock* when there is stock and cover exceeds 120 days (or there is no demand at all).
 
-**Valuation** = recommended qty × rate. The rate follows `planning.valuation_basis` (unit cost, landing rate or MRP); if that price is missing it falls back to unit cost, then landing rate, and the screen says so. The files contain **no true unit cost**, so until `unit_cost` is entered the value is based on the landing rate (a selling price) and is labelled “not cost”.
+**Values / amounts:** the app deliberately shows **no money values** (no order value, MRP, declared value or unit cost) — only quantities, and the Blinkit **landing rate** where a rate is useful. The planning engine still computes an internal estimate, but it is not displayed or exported.
 
 ## 5. Decisions, orders and stock
 
@@ -78,3 +78,21 @@ Automated tests (`npm test`; they need the two workbooks, paths via `AZ_FILE` / 
 * **Blinkit** — open requirement per SKU equals the workbook's `Alert Stock` “Current Requirement”; the low-stock rule matches its alert column; no source row is dropped silently; a line on several sheets becomes one line; delivered quantity is not inflated by duplicate rows; the known data problems are reported. Alert rules are unit-tested (7-day pending, 15/30-day undelivered and stale, expired appointment, short dispatch, cancelled).
 * **Engine & database** — consolidated planning scenarios (no double counting, MOQ, box rounding, priorities, overstock); re-importing the same workbooks leaves every count unchanged; the stock ledger always reconciles to the balances; recommendations cannot be edited; decisions and orders; SKU master import rules; user-management guard rails; permissions for each role.
 * **Not tested against the workbook:** the Blinkit `Shipment Status` roll-up sheet, and the consolidated planning engine (the Excel files have no equivalent) — those are covered by the scenario tests above and by the step-by-step trace on every row.
+
+## 7. Shipment Planner (Amazon)
+
+The planner page (`/planner`) uses the same Amazon replenishment rule as section 2, with the weights and cover days adjustable on the page:
+
+```
+per-day sales   = w7 × (sold 7d ÷ 7) + w15 × (sold 15d ÷ 15) + w30 × (sold 30d ÷ 30)     (weights scaled to add up to 1)
+stock now       = latest inventory snapshot, FC codes in Settings (e.g. RNFY) excluded
+in transit      = shipment lines that are dispatched and not delivered
+shipment created= shipment lines that are planned (not yet dispatched)
+total           = stock + in transit + shipment created
+suggested qty   = per-day sales × cover days − total, rounded to whole boxes (same 0.3 / 0.2 rounding as the Excel)
+lasts (days)    = stock ÷ per-day sales        lasts incl. shipments = total ÷ per-day sales
+```
+
+Status: *Restricted* (never suggested) · *No sales* · *Out of stock* (nothing on hand, something to send) · *Send now* (suggested and lasts fewer than the critical-cover days) · *Send* · *Excess* (total covers more than twice the cover days) · *OK*. Trend compares 7-day and 30-day per-day sales (±20%).
+
+**Uploads** write into the same tables the Amazon screens read (`amazon_sales_snapshots`, `amazon_fba_stock`), so there is one set of numbers. A sales file changes only its own window (7, 15 or 30 days) and keeps the other two. SKUs missing from a file are set to 0 only if the box “SKUs not in this file sold 0 / have 0 stock” is ticked; the preview says how many that would be. An inventory file must be dated on or after the current stock date. Every upload, and every manual correction, is recorded in the audit log.
