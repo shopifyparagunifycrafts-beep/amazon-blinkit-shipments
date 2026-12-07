@@ -3,10 +3,12 @@ import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { getDb } from '@/lib/db';
 import { supabaseServer } from '@/lib/supabase/server';
+import { isOpenAccess, OPEN_USER_ID } from './open';
 import { AccessError, assertCan, defaultAccess, type AppUser, type Level, type Module, type Role } from './permissions';
 
 /** The signed-in application user (profile + module grants), or null. Cached per request. */
 export const getCurrentUser = cache(async (): Promise<AppUser | null> => {
+  if (isOpenAccess()) return { id: OPEN_USER_ID, email: 'open@parage.local', fullName: 'Parage Ops', role: 'super_admin', active: true, access: defaultAccess('super_admin') };
   if (process.env.PARAGE_DEV_AUTH === '1' && process.env.NODE_ENV !== 'production') {
     // development only: fixed Super Admin so the app can be explored without Supabase Auth
     return { id: '00000000-0000-0000-0000-00000000dev0'.replace('dev0', '0001'), email: 'dev@local', fullName: 'Local developer', role: 'super_admin', active: true, access: defaultAccess('super_admin') };

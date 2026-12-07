@@ -27,7 +27,7 @@ export async function saveUserAction(userId: string, input: { fullName: string; 
 export async function createUserAction(input: { email: string; fullName: string; role: string; password: string }) {
   return guarded(async () => {
     const me = await requireAccess('users', 'write');
-    if (process.env.PARAGE_DEV_AUTH === '1') throw new Error('User creation needs Supabase Auth, which is switched off in local developer mode.');
+    if (process.env.PARAGE_DEV_AUTH === '1' || process.env.PARAGE_OPEN_ACCESS === '1') throw new Error('User creation needs Supabase Auth, which is switched off in local developer mode.');
     const p = z.object({ email: z.string().email().max(200), fullName: z.string().max(120), role, password: z.string().min(10, 'Use at least 10 characters').max(100) }).parse(input);
     const sb = supabaseAdmin();
     const { data, error } = await sb.auth.admin.createUser({ email: p.email.toLowerCase(), password: p.password, email_confirm: true, user_metadata: { full_name: p.fullName } });

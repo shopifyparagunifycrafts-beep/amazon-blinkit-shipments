@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { isOpenAccess } from '@/lib/auth/open';
 
 /**
  * Keeps the Supabase session fresh and sends visitors without a session to /login.
@@ -7,6 +8,10 @@ import { NextResponse, type NextRequest } from 'next/server';
  */
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
+  if (isOpenAccess()) {
+    if (request.nextUrl.pathname.startsWith('/login')) { const to = request.nextUrl.clone(); to.pathname = '/'; to.search = ''; return NextResponse.redirect(to); }
+    return response;
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) return response;
   const supabase = createServerClient(url, key, {

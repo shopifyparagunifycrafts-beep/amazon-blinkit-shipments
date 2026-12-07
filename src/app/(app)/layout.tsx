@@ -1,3 +1,4 @@
+import { isOpenAccess } from '@/lib/auth/open';
 import Link from 'next/link';
 import { requireUser } from '@/lib/auth/session';
 import { can, type Module } from '@/lib/auth/permissions';
@@ -22,7 +23,8 @@ const ITEMS: (NavItem & { module: Module })[] = [
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const items = ITEMS.filter(i => can(user, i.module)).map(({ module, ...rest }) => rest);
+  const open = isOpenAccess();
+  const items = ITEMS.filter(i => can(user, i.module) && !(open && i.module === 'users')).map(({ module, ...rest }) => rest);
   return (
     <div className="flex min-h-screen">
       <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col overflow-y-auto bg-slate-900 md:flex">
@@ -34,7 +36,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <form action="/sku-master" className="flex-1"><input name="q" placeholder="Search any SKU, UPC, ASIN or item code…" className="h-8 w-full max-w-md rounded-md border border-border bg-slate-50 px-3 text-sm outline-none focus:border-brand focus:bg-white" aria-label="Global SKU search" /></form>
           <nav className="flex gap-1 md:hidden">{items.slice(0, 5).map(i => <Link key={i.href} href={i.href} className="rounded px-2 py-1 text-xs hover:bg-slate-100">{i.label.split(' ')[0]}</Link>)}</nav>
           <div className="text-right text-xs leading-tight"><div className="font-medium">{user.fullName ?? user.email}</div><div className="text-muted">{user.role.replace('_', ' ')}</div></div>
-          <form action={logout}><button className="rounded-md border border-border px-2.5 py-1 text-xs hover:bg-slate-50">Sign out</button></form>
+          {!open && <form action={logout}><button className="rounded-md border border-border px-2.5 py-1 text-xs hover:bg-slate-50">Sign out</button></form>}
         </header>
         <main className="flex-1 p-5">{children}</main>
       </div>
