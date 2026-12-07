@@ -6,6 +6,9 @@ export { bulk } from './types';
 
 let _db: Db | null = null;
 
+/** Our code always passes JSON as an already-serialised string (`$1::jsonb`). postgres.js would JSON-encode that string a second time, so strings go through untouched. */
+const jsonText = (to: number) => ({ to, from: [114, 3802], serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) });
+
 /** Server-only. Uses DATABASE_URL (Supabase → Project Settings → Database → Connection string, "Transaction pooler"). */
 export function getDb(): Db {
   if (_db) return _db;
@@ -17,7 +20,7 @@ export function getDb(): Db {
   }
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set. See .env.example.');
-  const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20, connect_timeout: 15, types: { bigint: postgres.BigInt } });
+  const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20, connect_timeout: 15, types: { bigint: postgres.BigInt, jsonb: jsonText(3802), json: jsonText(114) } });
   // bigserial ids come back as bigint → convert to number-safe strings/numbers at the edge
   const conv = (rows: any[]) => rows.map(r => { for (const k in r) if (typeof r[k] === 'bigint') r[k] = Number(r[k]); return r; });
   _db = {
