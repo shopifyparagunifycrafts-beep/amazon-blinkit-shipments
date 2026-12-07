@@ -184,12 +184,13 @@ export const EXPORTS: Record<string, ExportDef> = {
     async build(tx, q) {
       const num = (k: string) => { const v = q.get(k); return v !== null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined; };
       const s = plannerSettings(await loadSettings(tx), { w7: num('w7'), w15: num('w15'), w30: num('w30'), cover: num('cover') });
-      const rows = await plannerRows(tx, s);
+      const ch = q.get('ch') === 'blinkit' ? 'blinkit' : 'amazon';
+      const rows = await plannerRows(tx, s, ch);
       return [{
-        name: 'Shipment planner',
-        columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'ASIN', key: 'asin', width: 14 }, { header: 'Status', key: 'st' }, { header: 'Stock', key: 'stock' }, { header: 'In transit', key: 'tr' }, { header: 'Shipment created (not dispatched)', key: 'pl' }, { header: 'Total incl. shipments', key: 'tot' },
+        name: ch === 'blinkit' ? 'Blinkit planner' : 'Shipment planner',
+        columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: ch === 'blinkit' ? 'UPC' : 'ASIN', key: 'asin', width: 14 }, { header: 'Status', key: 'st' }, { header: 'Stock', key: 'stock' }, { header: 'In transit', key: 'tr' }, { header: ch === 'blinkit' ? 'Requested by Blinkit, not sent' : 'Shipment created (not dispatched)', key: 'pl' }, { header: 'Total incl. shipments', key: 'tot' },
           { header: 'Sales 7d', key: 's7' }, { header: 'Sales 15d', key: 's15' }, { header: 'Sales 30d', key: 's30' }, { header: 'Per day (weighted)', key: 'd' }, { header: 'Trend', key: 'tre' }, { header: 'Cover now (days)', key: 'c1' }, { header: 'Cover incl. shipments (days)', key: 'c2' },
-          { header: 'Suggested qty', key: 'sug' }, { header: 'Boxes', key: 'bx' }, { header: 'Box size', key: 'bs' }, { header: 'Shipments', key: 'sh', width: 40 }],
+          { header: 'Suggested qty', key: 'sug' }, { header: 'Boxes', key: 'bx' }, { header: 'Box size', key: 'bs' }, { header: ch === 'blinkit' ? 'STOs' : 'Shipments', key: 'sh', width: 40 }],
         rows: rows.filter(r => r.suggested > 0 || r.stock > 0 || r.pipeline > 0 || r.daily > 0).map(r => ({ sku: r.sku, asin: r.asin ?? '', st: r.status, stock: r.stock, tr: r.transit, pl: r.planned, tot: r.pipeline, s7: r.s7, s15: r.s15, s30: r.s30, d: n(r.daily), tre: r.trend,
           c1: r.coverNow == null ? '' : n(r.coverNow, 1), c2: r.coverPipe == null ? '' : n(r.coverPipe, 1), sug: r.suggested, bx: r.boxes, bs: r.boxQty, sh: r.ships })),
       }, { name: 'Settings used', columns: [{ header: 'Setting', key: 'k', width: 30 }, { header: 'Value', key: 'v', width: 16 }],
@@ -198,11 +199,14 @@ export const EXPORTS: Record<string, ExportDef> = {
   },
   'planner-template-sales': {
     module: 'amazon', file: 'sales-template',
-    async build() { return [{ name: 'Sales', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Units sold', key: 'u', width: 14 }], rows: [{ sku: 'EXAMPLE-SKU-1', u: 12 }, { sku: 'EXAMPLE-SKU-2', u: 0 }] }]; },
+    async build() { return [{ name: 'Sales', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Sales 7 days', key: 'a', width: 14 }, { header: 'Sales 15 days', key: 'b', width: 14 }, { header: 'Sales 30 days', key: 'c', width: 14 }], rows: [{ sku: 'EXAMPLE-SKU-1', a: 12, b: 25, c: 50 }, { sku: 'EXAMPLE-SKU-2', a: 0, b: 3, c: 9 }] }]; },
   },
   'planner-template-inventory': {
     module: 'amazon', file: 'inventory-template',
-    async build() { return [{ name: 'Inventory', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Stock', key: 's', width: 12 }, { header: 'In transit', key: 't', width: 12 }, { header: 'FC', key: 'fc', width: 12 }], rows: [{ sku: 'EXAMPLE-SKU-1', s: 40, t: 0, fc: '' }] }]; },
+    async build(_tx, q) {
+      if (q.get('ch') === 'blinkit') return [{ name: 'Inventory', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Stock', key: 's', width: 12 }, { header: 'Warehouse', key: 'w', width: 16 }], rows: [{ sku: 'EXAMPLE-SKU-1', s: 40, w: '' }] }];
+      return [{ name: 'Inventory', columns: [{ header: 'SKU', key: 'sku', width: 24 }, { header: 'Stock', key: 's', width: 12 }, { header: 'In transit', key: 't', width: 12 }, { header: 'FC', key: 'fc', width: 12 }], rows: [{ sku: 'EXAMPLE-SKU-1', s: 40, t: 0, fc: '' }] }];
+    },
   },
   'shipment-template': {
     module: 'amazon', file: 'shipment-template',
@@ -225,3 +229,7 @@ export const EXPORTS: Record<string, ExportDef> = {
     },
   },
 };
+/** Blinkit planner exports: same builders, but gated on the Blinkit module. */
+EXPORTS['planner-blinkit'] = { ...EXPORTS['planner'], module: 'blinkit', file: 'blinkit-planner', build: (tx, q) => { const p = new URLSearchParams(q); p.set('ch', 'blinkit'); return EXPORTS['planner'].build(tx, p); } };
+EXPORTS['planner-template-inventory-blinkit'] = { ...EXPORTS['planner-template-inventory'], module: 'blinkit', file: 'blinkit-inventory-template', build: (tx, q) => { const p = new URLSearchParams(q); p.set('ch', 'blinkit'); return EXPORTS['planner-template-inventory'].build(tx, p); } };
+EXPORTS['planner-template-sales-blinkit'] = { ...EXPORTS['planner-template-sales'], module: 'blinkit', file: 'blinkit-sales-template' };

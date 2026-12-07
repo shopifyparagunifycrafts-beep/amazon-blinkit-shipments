@@ -96,3 +96,16 @@ lasts (days)    = stock ÷ per-day sales        lasts incl. shipments = total ÷
 Status: *Restricted* (never suggested) · *No sales* · *Out of stock* (nothing on hand, something to send) · *Send now* (suggested and lasts fewer than the critical-cover days) · *Send* · *Excess* (total covers more than twice the cover days) · *OK*. Trend compares 7-day and 30-day per-day sales (±20%).
 
 **Uploads** write into the same tables the Amazon screens read (`amazon_sales_snapshots`, `amazon_fba_stock`), so there is one set of numbers. A sales file changes only its own window (7, 15 or 30 days) and keeps the other two. SKUs missing from a file are set to 0 only if the box “SKUs not in this file sold 0 / have 0 stock” is ticked; the preview says how many that would be. An inventory file must be dated on or after the current stock date. Every upload, and every manual correction, is recorded in the audit log.
+
+### Blinkit planner (`/planner?ch=blinkit`)
+
+Same rule and same two uploads (one sales file with 7 / 15 / 30-day columns, one stock file), stored in `blinkit_sales_snapshots` and `blinkit_stock_snapshots` so Amazon and Blinkit numbers never mix.
+
+```
+stock now         = latest Blinkit stock file (all warehouses added together)
+in transit        = STO lines dispatched, not delivered, dispatched within the "stale after" days in Settings
+requested, not sent = open STO lines: required − already dispatched
+suggested qty     = per-day sales × cover days − stock − in transit − requested, rounded to whole boxes
+```
+
+Until a sales file has been uploaded for a SKU, its sales are taken from what was dispatched to Blinkit (7 / 15 / 30 days) — the same fallback the main planning engine uses. Without a stock file Blinkit stock counts as 0 and the page says so. Dispatching against an STO is still done in Blinkit Management.

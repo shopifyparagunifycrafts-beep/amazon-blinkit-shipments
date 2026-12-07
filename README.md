@@ -14,7 +14,7 @@ Stack: Next.js 16 (App Router) · TypeScript · Tailwind 4 · Supabase (Postgres
 ## What each screen is for
 
 * **Overview** — only what needs action: SKUs to make/buy, Amazon SKUs needing a shipment, Blinkit pending units and urgent alerts, the most urgent SKUs, and items waiting for a human.
-* **Shipment Planner** (new) — upload sales (7/15/30 days) and current inventory files, set how much weight each period gets, see stock, in transit, shipments already created and how many days of sales each SKU lasts, then tick SKUs and create a shipment. Every number can be corrected by hand (Edit).
+* **Shipment Planner** — for Amazon and for Blinkit. Upload ONE sales file (7 / 15 / 30-day columns) and ONE inventory file, set how much weight each period gets, see stock, in transit, shipments (Amazon) or STOs (Blinkit) already created, and how many days of sales each SKU lasts. Amazon: tick SKUs and create a shipment. Every number can be corrected by hand (Edit).
 * **Amazon Management → Shipments** — create a shipment by typing SKUs or pasting from Excel, upload a shipment file (many shipments at once), and edit a line's quantity / dates / the shipment's appointment.
 * **Blinkit Management** — Edit a planned line's quantity and a STO's expected date.
 * No screen shows money values — only quantities and the Blinkit landing rate.
@@ -59,8 +59,8 @@ Your Excel files are only ever **read**; the app never writes to them.
 
 ## Put it on Supabase + Vercel
 
-1. **Create / choose a Supabase project** and run the three migrations in order in the SQL editor:
-   `supabase/migrations/0001_schema.sql`, then `0002_settings_stale.sql`, then `0003_planner.sql`.
+1. **Create / choose a Supabase project** and run the four migrations in order in the SQL editor:
+   `supabase/migrations/0001_schema.sql`, then `0002_settings_stale.sql`, then `0003_planner.sql`, then `0004_blinkit_planner.sql`.
 2. **Authentication → Providers → Email:** turn **off “Allow new users to sign up”**. Users are created by a Super Admin on the Users page.
 3. Copy `.env.example` to `.env.local` (and to Vercel → Project → Settings → Environment Variables):
 
