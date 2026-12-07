@@ -1,0 +1,91 @@
+'use server';
+import { revalidatePath } from 'next/cache';
+import { getDb } from '@/lib/db';
+import { guarded, requireAccess, requireUser } from '@/lib/auth/session';
+import { canChangeRestriction, assertCan } from '@/lib/auth/permissions';
+import { today } from '@/lib/cn';
+import { loadSettings } from '@/lib/services/settings';
+import { amazonPlanRows, createShipment, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+const done = () => { for (const p of ['/amazon', '/', '/planning', '/warehouse']) revalidatePath(p); };
+
+export async function createShipmentAction(input: { ref: string; appointmentDate?: string | null; appointmentTime?: string | null; items: { productId: string; qty: number }[] }) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!Array.isArray(input.items) || input.items.length > 500 || !input.items.every(i => uuid.test(i.productId) && Number.isFinite(i.qty))) throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, async tx => {
+      const settings = await loadSettings(tx);
+      const rows = new Map((await amazonPlanRows(tx, settings)).map(r => [r.productId, r]));
+      const items = input.items.map(i => { const r = rows.get(i.productId); const qty = Math.round(i.qty); return { productId: i.productId, qty, boxQty: r && r.boxQty > 0 ? Math.ceil(qty / r.boxQty) : null }; });
+      return createShipment(tx, u.id, { ref: input.ref.slice(0, 60), appointmentDate: date(input.appointmentDate), appointmentTime: input.appointmentTime?.slice(0, 20) ?? null, items });
+    });
+    done(); return r;
+  });
+}
+
+export async function savePlanAction(name: string, adjust: Record<string, { qty?: number | null; remarks?: string }>) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    const clean: Record<string, { qty?: number | null; remarks?: string }> = {};
+    for (const [k, v] of Object.entries(adjust ?? {})) {
+      if (!uuid.test(k)) continue;
+      const q = v.qty == null ? null : Math.round(Number(v.qty));
+      if (q != null && (!Number.isFinite(q) || q < 0)) throw new Error('Adjusted quantities must be zero or more');
+      clean[k] = { qty: q, remarks: v.remarks?.slice(0, 300) };
+    }
+    const id = await getDb().tx(u.id, async tx => {
+      const settings = await loadSettings(tx);
+      const rows = await amazonPlanRows(tx, settings);
+      for (const r of rows) if (r.restricted && clean[r.productId]?.qty) throw new Error(`${r.sku} is restricted and cannot be planned`);
+      return savePlan(tx, u.id, (name.trim() || `Plan ${today()}`).slice(0, 120), settings, rows, clean);
+    });
+    revalidatePath('/amazon'); return { id };
+  });
+}
+
+export async function lineStatusAction(itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', on?: string | null) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!uuid.test(itemId)) throw new Error('Invalid request');
+    await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, itemId, to, date(on)));
+    done();
+  });
+}
+
+export async function bulkLineStatusAction(itemIds: string[], to: 'dispatched' | 'delivered' | 'cancelled', on?: string | null) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 500 || !itemIds.every(i => uuid.test(i))) throw new Error('Invalid request');
+    let ok = 0; const failed: string[] = [];
+    for (const id of itemIds) {
+      try { await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, id, to, date(on))); ok++; } catch (e: any) { failed.push(e.message); }
+    }
+    done(); return { ok, failed: failed.length, firstError: failed[0] ?? null };
+  });
+}
+
+export async function restrictionAction(productId: string, restricted: boolean, reason: string) {
+  return guarded(async () => {
+    const u = await requireUser();
+    if (!uuid.test(productId)) throw new Error('Invalid request');
+    if (restricted) assertCan(u, 'amazon', 'write'); else if (!canChangeRestriction(u)) throw new Error('Only an authorised user (Amazon approve right) can lift a restriction');
+    if (!restricted && !reason.trim()) throw new Error('Give a reason for lifting the restriction');
+    await getDb().tx(u.id, tx => setRestriction(tx, u.id, productId, restricted, reason.trim().slice(0, 300) || null));
+    done();
+  });
+}
+
+export async function addRestrictionAction(sku: string, reason: string) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    const s = sku.trim().toUpperCase(); if (!s) throw new Error('Enter a SKU');
+    await getDb().tx(u.id, async tx => {
+      const [p] = await tx.query<{ id: string }>(`select id from products where sku = $1`, [s]);
+      if (!p) throw new Error(`SKU ${s} is not in the SKU Master`);
+      await setRestriction(tx, u.id, p.id, true, reason.trim().slice(0, 300) || null);
+    });
+    done();
+  });
+}
