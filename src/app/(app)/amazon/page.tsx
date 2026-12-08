@@ -10,6 +10,7 @@ import { LinesTable } from './lines-table';
 import { Restrictions } from './restrictions';
 import { FbaTable } from './fba-table';
 import { ShipmentTools } from './shipment-tools';
+import { SavedPlans } from './saved-plans';
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const TABS = ['plan', 'shipments', 'fba', 'restricted'] as const;
@@ -53,10 +54,7 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
         <>
           <PlanTable rows={planRows} canWrite={canWrite} initialQuery={q} />
           <Card className="mt-4" title="Saved plans">
-            {data.plans.length === 0 ? <p className="text-sm text-muted">No saved plans yet.</p> : (
-              <table className="w-full text-sm"><tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:py-1.5">
-                {data.plans.map(p => <tr key={p.id}><td className="font-medium">{p.name}</td><td>{new Date(p.created_at).toLocaleString('en-IN')}</td><td>{p.by ?? ''}</td><td className="num">{p.items} SKUs · {p.adjusted} adjusted</td><td className="text-right"><a className="text-brand" href={`/api/export/amazon-plan?plan=${p.id}`}>Export</a></td></tr>)}
-              </tbody></table>)}
+            <SavedPlans canWrite={canWrite} plans={data.plans.map(p => ({ id: p.id, name: p.name, at: new Date(p.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }), by: p.by, items: p.items, adjusted: p.adjusted }))} />
           </Card>
         </>
       )}

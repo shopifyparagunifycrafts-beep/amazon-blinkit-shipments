@@ -47,11 +47,11 @@ async function productIds(tx: Tx): Promise<Map<string, string>> {
   return new Map(rows.map(r => [r.sku, r.id]));
 }
 
-async function ensureProducts(tx: Tx, drafts: { sku: string; displaySku: string; name?: string | null; hsn?: string | null; gst?: number | null; boxQty?: number | null; landing?: number | null; mrp?: number | null; amazonPrice?: number | null; declared?: number | null; amazon?: boolean; blinkit?: boolean }[]) {
+async function ensureProducts(tx: Tx, drafts: { sku: string; displaySku: string; name?: string | null; hsn?: string | null; gst?: number | null; boxQty?: number | null; landing?: number | null; mrp?: number | null; amazonPrice?: number | null; declared?: number | null; amazon?: boolean; blinkit?: boolean; boxL?: number | null; boxB?: number | null; boxH?: number | null; boxW?: number | null }[]) {
   const rows = await bulk<any, { inserted: boolean }>(tx, `
-    insert into products (sku, display_sku, name, hsn_code, gst_percent, box_qty, landing_rate, mrp, amazon_price, declared_value, sold_on_amazon, sold_on_blinkit)
-    select x.sku, x.display_sku, x.name, x.hsn, x.gst, coalesce(x.box_qty, 1), x.landing, x.mrp, x.amazon_price, x.declared, coalesce(x.amazon,false), coalesce(x.blinkit,false)
-    from jsonb_to_recordset($1::jsonb) as x(sku text, display_sku text, name text, hsn text, gst numeric, box_qty int, landing numeric, mrp numeric, amazon_price numeric, declared numeric, amazon bool, blinkit bool)
+    insert into products (sku, display_sku, name, hsn_code, gst_percent, box_qty, landing_rate, mrp, amazon_price, declared_value, sold_on_amazon, sold_on_blinkit, box_l, box_b, box_h, box_weight)
+    select x.sku, x.display_sku, x.name, x.hsn, x.gst, coalesce(x.box_qty, 1), x.landing, x.mrp, x.amazon_price, x.declared, coalesce(x.amazon,false), coalesce(x.blinkit,false), x.box_l, x.box_b, x.box_h, x.box_w
+    from jsonb_to_recordset($1::jsonb) as x(sku text, display_sku text, name text, hsn text, gst numeric, box_qty int, landing numeric, mrp numeric, amazon_price numeric, declared numeric, amazon bool, blinkit bool, box_l numeric, box_b numeric, box_h numeric, box_w numeric)
     on conflict (sku) do update set
       name = coalesce(products.name, excluded.name),
       hsn_code = coalesce(products.hsn_code, excluded.hsn_code),
@@ -61,10 +61,11 @@ async function ensureProducts(tx: Tx, drafts: { sku: string; displaySku: string;
       mrp = coalesce(products.mrp, excluded.mrp),
       amazon_price = coalesce(products.amazon_price, excluded.amazon_price),
       declared_value = coalesce(products.declared_value, excluded.declared_value),
+      box_l = coalesce(products.box_l, excluded.box_l), box_b = coalesce(products.box_b, excluded.box_b), box_h = coalesce(products.box_h, excluded.box_h), box_weight = coalesce(products.box_weight, excluded.box_weight),
       sold_on_amazon = products.sold_on_amazon or excluded.sold_on_amazon,
       sold_on_blinkit = products.sold_on_blinkit or excluded.sold_on_blinkit
     returning (xmax = 0) as inserted`,
-    drafts.map(d => ({ sku: d.sku, display_sku: d.displaySku, name: d.name ?? null, hsn: d.hsn ?? null, gst: d.gst ?? null, box_qty: d.boxQty ?? null, landing: d.landing ?? null, mrp: d.mrp ?? null, amazon_price: d.amazonPrice ?? null, declared: d.declared ?? null, amazon: d.amazon ?? false, blinkit: d.blinkit ?? false })));
+    drafts.map(d => ({ sku: d.sku, display_sku: d.displaySku, name: d.name ?? null, hsn: d.hsn ?? null, gst: d.gst ?? null, box_qty: d.boxQty ?? null, landing: d.landing ?? null, mrp: d.mrp ?? null, amazon_price: d.amazonPrice ?? null, declared: d.declared ?? null, amazon: d.amazon ?? false, blinkit: d.blinkit ?? false, box_l: d.boxL ?? null, box_b: d.boxB ?? null, box_h: d.boxH ?? null, box_w: d.boxW ?? null })));
   return { created: rows.filter(r => r.inserted).length, existing: rows.filter(r => !r.inserted).length };
 }
 
@@ -173,7 +174,7 @@ export async function commitBlinkit(tx: Tx, parsed: ParsedBlinkit, o: CommitOpti
   for (const f of parsed.fgStock) if (!known.has(f.sku)) extra.add(f.sku);
   for (const i of parsed.inward) if (!known.has(i.sku)) extra.add(i.sku);
   const pr = await ensureProducts(tx, [
-    ...parsed.products.map(p => ({ sku: p.sku, displaySku: p.displaySku, name: p.name, hsn: p.hsn, boxQty: p.boxQty, landing: p.landing, mrp: p.mrp, blinkit: true })),
+    ...parsed.products.map(p => ({ sku: p.sku, displaySku: p.displaySku, name: p.name, hsn: p.hsn, boxQty: p.boxQty, landing: p.landing, mrp: p.mrp, blinkit: true, boxL: p.boxL, boxB: p.boxB, boxH: p.boxH, boxW: p.boxW })),
     ...[...extra].map(sku => ({ sku, displaySku: sku, blinkit: true })),
   ]);
   summary.products_created = pr.created; summary.products_existing = pr.existing; summary.products_created_from_other_sheets = extra.size;

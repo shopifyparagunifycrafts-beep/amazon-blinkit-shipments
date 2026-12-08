@@ -1,13 +1,13 @@
 import type { Tx } from '../db/types';
 import { toDate } from '../engine/normalize';
-import { detectMapping, extract, readTable, type Mapping } from '../import/planner-file';
+import { detectMapping, extract, readTable, toHHMM, type Mapping } from '../import/planner-file';
 import { sha256 } from '../import/common';
 import { audit } from './audit';
 import { createShipment } from './amazon';
 import { productIndex } from './planner';
 
 const EPS = 1e-9;
-export interface ShipGroup { ref: string; appt: string | null; exists: boolean; items: { productId: string; sku: string; qty: number; boxes: number | null; restricted: boolean }[]; units: number }
+export interface ShipGroup { ref: string; appt: string | null; apptTime: string | null; exists: boolean; items: { productId: string; sku: string; qty: number; boxes: number | null; restricted: boolean }[]; units: number }
 export interface ShipAnalysis {
   fileName: string; sha256: string; sheet: string; headerRow: number; columns: { index: number; name: string }[]; mapping: Mapping;
   groups: ShipGroup[]; lines: number; units: number; combined: number;
@@ -27,7 +27,7 @@ export async function analyseShipmentFile(tx: Tx, buf: Buffer, fileName: string,
   const { recs, bad } = problems.length ? { recs: [], bad: [] } : extract('shipments', t, mapping);
   const idx = await productIndex(tx);
   const unknown: { row: number; value: string }[] = []; let unknownCount = 0, combined = 0, noRef = 0;
-  const map = new Map<string, { ref: string; appt: string | null; items: Map<string, { productId: string; qty: number; boxes: number | null }> }>();
+  const map = new Map<string, { ref: string; appt: string | null; apptTime: string | null; items: Map<string, { productId: string; qty: number; boxes: number | null }> }>();
   for (const r of recs) {
     const ref = (r.ref ?? defaultRef).trim();
     if (!ref) { noRef++; continue; }
@@ -35,8 +35,8 @@ export async function analyseShipmentFile(tx: Tx, buf: Buffer, fileName: string,
     if (!pid) { unknownCount++; if (unknown.length < 40) unknown.push({ row: r.rowNo, value: r.sku ?? r.asin ?? r.upc ?? '?' }); continue; }
     const q = Math.round(r.value ?? 0);
     if (!(q > 0)) { bad.push({ rowNo: r.rowNo, reason: 'quantity is zero or blank' }); continue; }
-    let g = map.get(ref); if (!g) { g = { ref, appt: null, items: new Map() }; map.set(ref, g); }
-    g.appt ??= toDate(r.date);
+    let g = map.get(ref); if (!g) { g = { ref, appt: null, apptTime: null, items: new Map() }; map.set(ref, g); }
+    g.appt ??= toDate(r.date); g.apptTime ??= toHHMM(r.time);
     const cur = g.items.get(pid);
     if (cur) { combined++; cur.qty += q; cur.boxes = r.box != null && cur.boxes != null ? cur.boxes + Math.round(r.box) : null; } else g.items.set(pid, { productId: pid, qty: q, boxes: r.box != null ? Math.round(r.box) : null });
   }
@@ -47,7 +47,7 @@ export async function analyseShipmentFile(tx: Tx, buf: Buffer, fileName: string,
     tx.query<{ shipment_ref: string }>(`select shipment_ref from amazon_shipments where shipment_ref = any($1::text[])`, [[...map.keys()]]),
   ]) : [[], [], []];
   const boxOf = new Map(prod.map(p => [p.id, p.box_qty])); const restricted = new Set(restr.map(r => r.product_id)); const exists = new Set(exist.map(e => e.shipment_ref));
-  const groups: ShipGroup[] = [...map.values()].map(g => ({ ref: g.ref, appt: g.appt, exists: exists.has(g.ref), units: [...g.items.values()].reduce((a, i) => a + i.qty, 0),
+  const groups: ShipGroup[] = [...map.values()].map(g => ({ ref: g.ref, appt: g.appt, apptTime: g.apptTime, exists: exists.has(g.ref), units: [...g.items.values()].reduce((a, i) => a + i.qty, 0),
     items: [...g.items.values()].map(i => { const bq = boxOf.get(i.productId) ?? 0; return { productId: i.productId, sku: idx.name.get(i.productId) ?? '', qty: i.qty, boxes: i.boxes ?? (bq > 0 ? Math.ceil(i.qty / bq - EPS) : null), restricted: restricted.has(i.productId) }; }) }));
   const blocking: string[] = [];
   if (!problems.length && !groups.length) problems.push('No usable rows were found in this file.');
@@ -63,7 +63,7 @@ export async function commitShipmentFile(tx: Tx, actor: string, a: ShipAnalysis)
   if (a.problems.length) throw new Error(a.problems[0]);
   if (a.blocking.length) throw new Error(a.blocking[0]);
   let lines = 0;
-  for (const g of a.groups) { const r = await createShipment(tx, actor, { ref: g.ref, appointmentDate: g.appt, items: g.items.map(i => ({ productId: i.productId, qty: i.qty, boxQty: i.boxes })) }); lines += r.lines; }
+  for (const g of a.groups) { const r = await createShipment(tx, actor, { ref: g.ref, appointmentDate: g.appt, appointmentTime: g.apptTime, items: g.items.map(i => ({ productId: i.productId, qty: i.qty, boxQty: i.boxes })) }); lines += r.lines; }
   const [u] = await tx.query<{ id: string }>(`insert into planner_uploads (kind, file_name, file_sha256, snapshot_date, rows_read, skus_matched, rows_unmatched, rows_invalid, summary, created_by) values ('shipments',$1,$2,current_date,$3,$4,0,$5,$6::jsonb,$7::uuid) returning id`,
     [a.fileName.slice(0, 200), a.sha256, lines, lines, a.badCount, JSON.stringify({ shipments: a.groups.map(g => g.ref) }), actor]);
   await audit(tx, actor, 'upload', 'planner_upload', u.id, null, { kind: 'shipments', file: a.fileName, shipments: a.groups.length, lines });
@@ -71,7 +71,7 @@ export async function commitShipmentFile(tx: Tx, actor: string, a: ShipAnalysis)
 }
 
 /** Manual shipment by typing SKUs (SKU or ASIN) and quantities. */
-export async function createShipmentBySku(tx: Tx, actor: string, o: { ref: string; appointmentDate?: string | null; items: { sku: string; qty: number }[] }) {
+export async function createShipmentBySku(tx: Tx, actor: string, o: { ref: string; appointmentDate?: string | null; appointmentTime?: string | null; items: { sku: string; qty: number }[] }) {
   const idx = await productIndex(tx);
   const unknown: string[] = []; const merged = new Map<string, number>();
   for (const i of o.items) {
@@ -85,12 +85,12 @@ export async function createShipmentBySku(tx: Tx, actor: string, o: { ref: strin
   const ids = [...merged.keys()];
   const prod = ids.length ? await tx.query<{ id: string; box_qty: number }>(`select id, box_qty from products where id = any($1::uuid[])`, [ids]) : [];
   const boxOf = new Map(prod.map(p => [p.id, p.box_qty]));
-  return createShipment(tx, actor, { ref: o.ref, appointmentDate: o.appointmentDate ?? null, items: ids.map(id => { const bq = boxOf.get(id) ?? 0; return { productId: id, qty: merged.get(id)!, boxQty: bq > 0 ? Math.ceil(merged.get(id)! / bq - EPS) : null }; }) });
+  return createShipment(tx, actor, { ref: o.ref, appointmentDate: o.appointmentDate ?? null, appointmentTime: o.appointmentTime ?? null, items: ids.map(id => { const bq = boxOf.get(id) ?? 0; return { productId: id, qty: merged.get(id)!, boxQty: bq > 0 ? Math.ceil(merged.get(id)! / bq - EPS) : null }; }) });
 }
 
 /** Manual edit of one shipment line and/or its shipment's appointment. Quantity can only change while the line is still only planned. */
-export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e: { qty?: number | null; apptDate?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }, today: string) {
-  const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.dispatch_date::text dd, i.delivered_date::text dl, i.shipment_id, s.shipment_ref, s.appointment_date::text appt, p.box_qty, p.display_sku sku
+export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e: { qty?: number | null; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }, today: string) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.dispatch_date::text dd, i.delivered_date::text dl, i.shipment_id, s.shipment_ref, s.appointment_date::text appt, s.appointment_time appt_time, p.box_qty, p.display_sku sku
       from amazon_shipment_items i join amazon_shipments s on s.id = i.shipment_id join products p on p.id = i.product_id where i.id = $1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
   if (e.qty != null && e.qty !== it.qty) {
@@ -108,6 +108,11 @@ export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e:
     if (it.status !== 'delivered') throw new Error('A delivery date only exists once the line is delivered');
     if (!e.deliveredDate || e.deliveredDate > today) throw new Error('Enter a delivery date that is not in the future');
     await tx.query(`update amazon_shipment_items set delivered_date = $2::date where id = $1::uuid`, [itemId, e.deliveredDate]);
+  }
+  if (e.apptTime !== undefined && e.apptTime !== (it.appt_time ?? null)) {
+    if (e.apptTime !== null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(e.apptTime)) throw new Error('Enter the appointment time as HH:MM');
+    await tx.query(`update amazon_shipments set appointment_time = $2 where id = $1::uuid`, [it.shipment_id, e.apptTime]);
+    await audit(tx, actor, 'update', 'amazon_shipments', it.shipment_id, { shipment: it.shipment_ref, appointment_time: it.appt_time ?? null }, { shipment: it.shipment_ref, appointment_time: e.apptTime });
   }
   if (e.apptDate !== undefined && e.apptDate !== it.appt) {
     await tx.query(`update amazon_shipments set appointment_date = $2::date where id = $1::uuid`, [it.shipment_id, e.apptDate]);

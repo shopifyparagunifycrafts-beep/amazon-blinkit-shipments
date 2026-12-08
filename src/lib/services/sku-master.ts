@@ -11,6 +11,7 @@ export const productPatch = z.object({
   name: z.string().trim().max(300).nullable(), category: z.string().trim().max(100).nullable(), hsn_code: z.string().trim().max(20).nullable(),
   gst_percent: optNum(100), box_qty: z.coerce.number().int().min(1).max(100000), moq: optNum(10_000_000, true), safety_stock_qty: optNum(10_000_000, true), min_stock_level: optNum(10_000_000, true),
   mfg_lead_time_days: optNum(730, true), supplier_lead_time_days: optNum(730, true), unit_cost: optNum(10_000_000), landing_rate: optNum(10_000_000), mrp: optNum(10_000_000), amazon_price: optNum(10_000_000), declared_value: optNum(10_000_000),
+  box_l: optNum(1000), box_b: optNum(1000), box_h: optNum(1000), box_weight: optNum(10_000),
   sourcing: z.enum(['manufacture', 'purchase', 'both']), sold_on_amazon: z.boolean(), sold_on_blinkit: z.boolean(), active: z.boolean(),
 }).partial();
 export type ProductPatch = z.infer<typeof productPatch>;

@@ -4,7 +4,7 @@ import { computePlan, listDecisionRows, listRuns } from './planning';
 import { today } from '../cn';
 import { amazonLines, amazonPlanRows } from './amazon';
 import { loadSettings } from './settings';
-import { blinkitAlerts, listStoLines } from './blinkit';
+import { blinkitAlerts, lineFiltersFromParams, listStoLines } from './blinkit';
 import { ALERT_LABEL } from '../alert-labels';
 import { SKU_TEMPLATE_HEADERS, listProducts } from './sku-master';
 import { factoryStock, listInward, listOrders } from './warehouse';
@@ -103,9 +103,7 @@ export const EXPORTS: Record<string, ExportDef> = {
   'blinkit-sto': {
     module: 'blinkit', file: 'blinkit-sto',
     async build(tx, q) {
-      const id = (k: string) => { const v = q.get(k); return v && /^[0-9a-f-]{36}$/i.test(v) ? v : undefined; };
-      const dt = (k: string) => { const v = q.get(k); return v && /^d{4}-d{2}-d{2}$/.test(v) ? v : undefined; };
-      const { rows } = await listStoLines(tx, { q: q.get('q') || undefined, warehouseId: id('wh'), status: q.get('status') || undefined, priority: q.get('priority') || undefined, from: dt('from'), to: dt('to') }, 1, 200000);
+      const { rows } = await listStoLines(tx, lineFiltersFromParams(k => q.get(k)), 1, 200000);
       const d = (v: any) => (v ? String(v).slice(0, 10) : '');
       return [{
         name: 'STO',
@@ -210,7 +208,7 @@ export const EXPORTS: Record<string, ExportDef> = {
   },
   'shipment-template': {
     module: 'amazon', file: 'shipment-template',
-    async build() { return [{ name: 'Shipments', columns: [{ header: 'Shipment ID', key: 'r', width: 18 }, { header: 'SKU', key: 'sku', width: 24 }, { header: 'Qty', key: 'q', width: 10 }, { header: 'Appointment date', key: 'd', width: 16 }], rows: [{ r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-1', q: 60, d: '2026-12-20' }, { r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-2', q: 120, d: '2026-12-20' }] }]; },
+    async build() { return [{ name: 'Shipments', columns: [{ header: 'Shipment ID', key: 'r', width: 18 }, { header: 'SKU', key: 'sku', width: 24 }, { header: 'Qty', key: 'q', width: 10 }, { header: 'Appointment date', key: 'd', width: 16 }, { header: 'Appointment time', key: 't', width: 16 }], rows: [{ r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-1', q: 60, d: '2026-12-20', t: '10:30' }, { r: 'FBA15EXAMPLE', sku: 'EXAMPLE-SKU-2', q: 120, d: '2026-12-20', t: '10:30' }] }]; },
   },
   'import-history': {
     module: 'import', file: 'import-history',
@@ -229,7 +227,3 @@ export const EXPORTS: Record<string, ExportDef> = {
     },
   },
 };
-/** Blinkit planner exports: same builders, but gated on the Blinkit module. */
-EXPORTS['planner-blinkit'] = { ...EXPORTS['planner'], module: 'blinkit', file: 'blinkit-planner', build: (tx, q) => { const p = new URLSearchParams(q); p.set('ch', 'blinkit'); return EXPORTS['planner'].build(tx, p); } };
-EXPORTS['planner-template-inventory-blinkit'] = { ...EXPORTS['planner-template-inventory'], module: 'blinkit', file: 'blinkit-inventory-template', build: (tx, q) => { const p = new URLSearchParams(q); p.set('ch', 'blinkit'); return EXPORTS['planner-template-inventory'].build(tx, p); } };
-EXPORTS['planner-template-sales-blinkit'] = { ...EXPORTS['planner-template-sales'], module: 'blinkit', file: 'blinkit-sales-template' };

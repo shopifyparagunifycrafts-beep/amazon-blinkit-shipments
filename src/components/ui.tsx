@@ -79,10 +79,10 @@ export function Pager({ page, pages, total, makeHref }: { page: number; pages: n
 /** Plain server-rendered table for already-paginated data. */
 export function SimpleTable({ head, children, empty }: { head: { label: string; num?: boolean }[]; children: ReactNode; empty?: string }) {
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead><tr>{head.map(h => <th key={h.label} className={cn('sticky top-0 whitespace-nowrap border-b border-border bg-slate-50 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500', h.num && 'text-right')}>{h.label}</th>)}</tr></thead>
-        <tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:px-3 [&_td]:py-1.5 [&_tr:hover]:bg-slate-50">{children}</tbody>
+    <div className="max-h-[70vh] overflow-auto">
+      <table className="w-full border-separate border-spacing-0 text-sm">
+        <thead><tr>{head.map((h, i) => <th key={h.label + i} className={cn('sticky top-0 whitespace-nowrap border-b border-border bg-slate-50 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500', i === 0 ? 'left-0 z-20 border-r' : 'z-10', h.num && 'text-right')}>{h.label}</th>)}</tr></thead>
+        <tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:px-3 [&_td]:py-1.5 [&_tr]:bg-white [&_tr:hover]:bg-slate-50 [&_tr>td:first-child]:sticky [&_tr>td:first-child]:left-0 [&_tr>td:first-child]:z-[5] [&_tr>td:first-child]:border-r [&_tr>td:first-child]:border-border [&_tr>td:first-child]:bg-inherit">{children}</tbody>
       </table>
       {empty && <div className="px-4 py-8 text-center text-sm text-muted">{empty}</div>}
     </div>

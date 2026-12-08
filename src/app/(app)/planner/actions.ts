@@ -9,7 +9,8 @@ import { analyse, commitFile, manualAdjust, type Channel, type PreviewOut } from
 
 /** The planner takes two files: one sales file (7 / 15 / 30 day columns) and one stock file. */
 const KINDS: PlannerKind[] = ['sales_all', 'inventory'];
-const channelOf = (v: unknown): Channel => (v === 'blinkit' ? 'blinkit' : 'amazon');
+/** Only the Amazon planner is offered (Blinkit does not use one), so every request is treated as Amazon. */
+const channelOf = (_v: unknown): Channel => 'amazon';
 /** Amazon planner needs Amazon access, Blinkit planner needs Blinkit access. */
 const moduleOf = (c: Channel) => (c === 'blinkit' ? 'blinkit' : 'amazon') as 'blinkit' | 'amazon';
 

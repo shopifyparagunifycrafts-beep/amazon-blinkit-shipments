@@ -13,7 +13,7 @@ const blank = (n: number): Line[] => Array.from({ length: n }, () => ({ sku: '',
 function NewShipment({ skus }: { skus: string[] }) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [ref, setRef] = useState(''); const [appt, setAppt] = useState('');
+  const [ref, setRef] = useState(''); const [appt, setAppt] = useState(''); const [apptTime, setApptTime] = useState('');
   const [lines, setLines] = useState<Line[]>(blank(3));
   const [paste, setPaste] = useState('');
   const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
@@ -26,8 +26,8 @@ function NewShipment({ skus }: { skus: string[] }) {
     setPaste('');
   };
   const create = () => start(async () => {
-    const r = await createShipmentBySkuAction({ ref, appointmentDate: appt || null, items: filled.map(l => ({ sku: l.sku, qty: Number(l.qty) })) });
-    if (r.ok) { setMsg({ tone: 'green', text: `Shipment ${ref} created with ${r.data.lines} SKUs.` }); setRef(''); setAppt(''); setLines(blank(3)); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
+    const r = await createShipmentBySkuAction({ ref, appointmentDate: appt || null, appointmentTime: apptTime || null, items: filled.map(l => ({ sku: l.sku, qty: Number(l.qty) })) });
+    if (r.ok) { setMsg({ tone: 'green', text: `Shipment ${ref} created with ${r.data.lines} SKUs.` }); setRef(''); setAppt(''); setApptTime(''); setLines(blank(3)); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
   });
   return (
     <Card title="New shipment">
@@ -36,6 +36,7 @@ function NewShipment({ skus }: { skus: string[] }) {
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <label className="text-xs text-muted">Shipment ID<input className={`${inputCls} mt-1 block w-44`} value={ref} onChange={e => setRef(e.target.value)} placeholder="FBA15…" /></label>
         <label className="text-xs text-muted">Appointment date<input type="date" className={`${inputCls} mt-1 block`} value={appt} onChange={e => setAppt(e.target.value)} /></label>
+        <label className="text-xs text-muted">Appointment time<input type="time" className={`${inputCls} mt-1 block`} value={apptTime} onChange={e => setApptTime(e.target.value)} /></label>
       </div>
       <div className="space-y-1.5">
         {lines.map((l, i) => (
@@ -101,7 +102,7 @@ function UploadShipments() {
           {!pv.problems.length && (
             <>
               <table className="w-full"><thead><tr className="text-left text-muted"><th>Shipment</th><th>Appointment</th><th className="text-right">SKUs</th><th className="text-right">Units</th><th /></tr></thead>
-                <tbody>{pv.groups.map(g => <tr key={g.ref} className="border-t border-border/60"><td className="py-1 font-medium">{g.ref}</td><td>{g.appt ?? '—'}</td><td className="text-right">{fmt(g.items.length)}</td><td className="text-right">{fmt(g.units)}</td><td className="text-right text-red-700">{g.exists ? 'already exists' : g.items.some(i => i.restricted) ? 'restricted SKU' : ''}</td></tr>)}</tbody></table>
+                <tbody>{pv.groups.map(g => <tr key={g.ref} className="border-t border-border/60"><td className="py-1 font-medium">{g.ref}</td><td>{g.appt ?? '—'}{g.apptTime ? ' ' + g.apptTime : ''}</td><td className="text-right">{fmt(g.items.length)}</td><td className="text-right">{fmt(g.units)}</td><td className="text-right text-red-700">{g.exists ? 'already exists' : g.items.some(i => i.restricted) ? 'restricted SKU' : ''}</td></tr>)}</tbody></table>
               {pv.blocking.map(b => <Notice key={b} tone="red">{b}</Notice>)}
               {(pv.unknown.length > 0 || pv.bad.length > 0) && (
                 <details open><summary className="cursor-pointer text-muted">Rows to fix</summary>

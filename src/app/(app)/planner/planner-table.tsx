@@ -19,7 +19,7 @@ export function PlannerTable({ rows, canWrite, query, channel }: { rows: Planner
   const [plan, setPlan] = useState<Record<string, string>>({});
   const [sel, setSel] = useState<string[]>([]);
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
-  const [ref, setRef] = useState(''); const [appt, setAppt] = useState('');
+  const [ref, setRef] = useState(''); const [appt, setAppt] = useState(''); const [apptTime, setApptTime] = useState('');
   const [edit, setEdit] = useState<PlannerRow | null>(null);
   const [ev, setEv] = useState({ s7: '', s15: '', s30: '', stock: '' });
   const qtyOf = (r: PlannerRow) => (plan[r.id] !== undefined && plan[r.id] !== '' ? Number(plan[r.id]) : r.suggested);
@@ -29,18 +29,18 @@ export function PlannerTable({ rows, canWrite, query, channel }: { rows: Planner
   const cols: Col<PlannerRow>[] = [
     { key: 'sku', label: 'SKU', render: r => <span className="font-medium" title={r.name ?? ''}>{r.sku}</span> },
     { key: 'status', label: 'Status', filter: true, render: r => <Badge tone={TONE[r.status]}>{r.status}</Badge> },
-    { key: 'stock', label: 'Stock now', num: true },
-    { key: 'transit', label: 'In transit', num: true, render: r => <span title={r.ships}>{fmt(r.transit)}</span> },
-    { key: 'planned', label: bl ? 'Requested, not sent' : 'Shipment created', num: true, render: r => <span title={r.ships}>{fmt(r.planned)}</span> },
-    { key: 'pipeline', label: bl ? 'Total incl. STOs' : 'Total incl. shipments', num: true, render: r => <b>{fmt(r.pipeline)}</b> },
-    { key: 's7', label: 'Sold 7d', num: true }, { key: 's15', label: 'Sold 15d', num: true }, { key: 's30', label: 'Sold 30d', num: true },
+    { key: 'stock', label: 'Stock now', num: true, total: true },
+    { key: 'transit', label: 'In transit', num: true, total: true, render: r => <span title={r.ships}>{fmt(r.transit)}</span> },
+    { key: 'planned', label: bl ? 'Requested, not sent' : 'Shipment created', num: true, total: true, render: r => <span title={r.ships}>{fmt(r.planned)}</span> },
+    { key: 'pipeline', label: bl ? 'Total incl. STOs' : 'Total incl. shipments', num: true, total: true, render: r => <b>{fmt(r.pipeline)}</b> },
+    { key: 's7', label: 'Sold 7d', num: true, total: true }, { key: 's15', label: 'Sold 15d', num: true, total: true }, { key: 's30', label: 'Sold 30d', num: true, total: true },
     { key: 'daily', label: 'Per day', num: true, value: r => Math.round(r.daily * 100) / 100, render: r => <span title={`7d: ${fmt(r.d7, 2)}/day · 15d: ${fmt(r.d15, 2)}/day · 30d: ${fmt(r.d30, 2)}/day`}>{fmt(r.daily, 2)}</span> },
     { key: 'trend', label: 'Trend', filter: true, render: r => <span className={r.trend === 'Rising' ? 'text-green-700' : r.trend === 'Falling' ? 'text-red-700' : 'text-muted'}>{TREND[r.trend]}</span> },
     { key: 'coverNow', label: 'Lasts (days)', num: true, value: r => r.coverNow ?? 99999, render: r => days(r.coverNow) },
     { key: 'coverPipe', label: bl ? 'Lasts incl. STOs' : 'Lasts incl. shipments', num: true, value: r => r.coverPipe ?? 99999, render: r => days(r.coverPipe) },
-    { key: 'suggested', label: 'Suggested qty', num: true, render: r => <b>{fmt(r.suggested)}</b> },
-    { key: 'boxes', label: 'Boxes', num: true }, { key: 'boxQty', label: 'Box size', num: true },
-    ...(bl ? [] : [{ key: 'plan', label: 'Plan qty', sortable: false, value: r => qtyOf(r), render: r => r.restricted ? <Badge tone="violet">Restricted</Badge> : canWrite
+    { key: 'suggested', label: 'Suggested qty', num: true, total: true, render: r => <b>{fmt(r.suggested)}</b> },
+    { key: 'boxes', label: 'Boxes', num: true, total: true }, { key: 'boxQty', label: 'Box size', num: true },
+    ...(bl ? [] : [{ key: 'plan', label: 'Plan qty', total: true, sortable: false, value: r => qtyOf(r), render: r => r.restricted ? <Badge tone="violet">Restricted</Badge> : canWrite
       ? <input className={`${inputCls} w-24 text-right`} inputMode="numeric" value={plan[r.id] ?? ''} placeholder={String(r.suggested)} onChange={e => setPlan(p => ({ ...p, [r.id]: e.target.value.replace(/[^\d]/g, '') }))} aria-label={`Plan qty ${r.sku}`} />
       : <span className="num">{fmt(qtyOf(r))}</span> } as Col<PlannerRow>]),
     { key: 'act', label: '', sortable: false, render: r => canWrite ? <button type="button" className={btnCls('ghost')} onClick={() => { setEdit(r); setEv({ s7: String(r.s7), s15: String(r.s15), s30: String(r.s30), stock: String(r.stock) }); }}>Edit</button> : null },
@@ -50,8 +50,8 @@ export function PlannerTable({ rows, canWrite, query, channel }: { rows: Planner
     const chosen = sel.map(i => byId.get(i)!).filter(Boolean);
     const skipped = chosen.filter(r => r.restricted).map(r => r.sku);
     const items = chosen.filter(r => !r.restricted && qtyOf(r) > 0).map(r => ({ productId: r.id, qty: qtyOf(r) }));
-    const res = await createShipmentAction({ ref, appointmentDate: appt || null, items });
-    if (res.ok) { setMsg({ tone: skipped.length ? 'amber' : 'green', text: `Shipment ${ref} created with ${res.data.lines} SKUs${skipped.length ? `. Restricted SKUs left out: ${skipped.join(', ')}` : ''}.` }); setSel([]); setPlan({}); setRef(''); router.refresh(); }
+    const res = await createShipmentAction({ ref, appointmentDate: appt || null, appointmentTime: apptTime || null, items });
+    if (res.ok) { setMsg({ tone: skipped.length ? 'amber' : 'green', text: `Shipment ${ref} created with ${res.data.lines} SKUs${skipped.length ? `. Restricted SKUs left out: ${skipped.join(', ')}` : ''}.` }); setSel([]); setPlan({}); setRef(''); setApptTime(''); router.refresh(); }
     else setMsg({ tone: 'red', text: res.error });
   });
   const saveEdit = () => start(async () => {
@@ -66,12 +66,13 @@ export function PlannerTable({ rows, canWrite, query, channel }: { rows: Planner
   return (
     <>
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-      <DataTable rows={rows} cols={cols} rowKey={r => r.id} selectable={canWrite && !bl} onSelectionChange={setSel} csvName={bl ? 'blinkit-planner' : 'shipment-planner'} searchPlaceholder={bl ? 'Search SKU, UPC…' : 'Search SKU, ASIN…'} initialQuery={query}
+      <DataTable rows={rows} cols={cols} rowKey={r => r.id} selectable={canWrite && !bl} onSelectionChange={setSel} csvName={bl ? 'blinkit-planner' : 'shipment-planner'} viewScope="planner" searchPlaceholder={bl ? 'Search SKU, UPC…' : 'Search SKU, ASIN…'} initialQuery={query}
         initialSort={{ key: 'suggested', dir: 'desc' }} pageSize={50}
         toolbar={bl ? (<Link className={btnCls()} href="/blinkit">Go to Blinkit Management to dispatch →</Link>) : canWrite ? (
           <span className="flex flex-wrap items-center gap-1.5">
             <input className={`${inputCls} w-36`} placeholder="New shipment ID" value={ref} onChange={e => setRef(e.target.value)} aria-label="Shipment ID" />
             <input type="date" className={inputCls} value={appt} onChange={e => setAppt(e.target.value)} aria-label="Appointment date" title="Appointment date (optional)" />
+            <input type="time" className={inputCls} value={apptTime} onChange={e => setApptTime(e.target.value)} aria-label="Appointment time" title="Appointment time (optional)" />
             <button type="button" className={btnCls('primary')} disabled={pending || !sel.length || !ref.trim()} onClick={create}>Create shipment ({sel.length})</button>
           </span>) : null} />
       {bl

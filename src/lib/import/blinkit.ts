@@ -30,7 +30,8 @@ export interface BlinkitLineDraft {
   dispatchDate: string | null; deliveredDate: string | null; cancelledDate: string | null; cancelReason: string | null;
   priority: string | null; sourceSheets: string[]; hash: string;
 }
-export interface ProductDraftB { sku: string; displaySku: string; upcs: string[]; itemCodes: string[]; name: string | null; hsn: string | null; boxQty: number | null; landing: number | null; mrp: number | null }
+export interface ProductDraftB { sku: string; displaySku: string; upcs: string[]; itemCodes: string[]; name: string | null; hsn: string | null; boxQty: number | null; landing: number | null; mrp: number | null;
+  /** carton size (inches) and weight (kg) from ItemDataBase columns F–I */ boxL: number | null; boxB: number | null; boxH: number | null; boxW: number | null }
 export interface InwardDraft { date: string; sku: string; name: string | null; qty: number; amount: number | null; key: string; row: number }
 export interface ParsedBlinkit {
   products: ProductDraftB[];
@@ -61,10 +62,11 @@ export function parseBlinkitWorkbook(wb: XLSX.WorkBook, override: Partial<Record
     const upc = normId(r[col('A')]); const sku = normSku(r[col('B')]); const ic = normId(r[col('C')]);
     if (sku) {
       let p = products.get(sku);
-      if (!p) { p = { sku, displaySku: String(r[col('B')]).trim(), upcs: [], itemCodes: [], name: null, hsn: null, boxQty: toInt(r[col('L')]), landing: null, mrp: null }; products.set(sku, p); }
+      if (!p) { p = { sku, displaySku: String(r[col('B')]).trim(), upcs: [], itemCodes: [], name: null, hsn: null, boxQty: toInt(r[col('L')]), landing: null, mrp: null, boxL: toNum(r[col('F')]), boxB: toNum(r[col('G')]), boxH: toNum(r[col('H')]), boxW: toNum(r[col('I')]) }; products.set(sku, p); }
       if (upc && !p.upcs.includes(upc)) p.upcs.push(upc);
       if (ic && !p.itemCodes.includes(ic)) p.itemCodes.push(ic);
       if (p.boxQty == null) p.boxQty = toInt(r[col('L')]);
+      p.boxL ??= toNum(r[col('F')]); p.boxB ??= toNum(r[col('G')]); p.boxH ??= toNum(r[col('H')]); p.boxW ??= toNum(r[col('I')]);
       keep('ItemDataBase', i + 1, r, 'inserted');
     }
     if (upc && sku) {
@@ -184,7 +186,7 @@ export function parseBlinkitWorkbook(wb: XLSX.WorkBook, override: Partial<Record
   for (const l of lines) {
     if (l.sku) {
       let p = products.get(l.sku);
-      if (!p) { p = { sku: l.sku, displaySku: l.sku, upcs: [], itemCodes: [], name: null, hsn: null, boxQty: null, landing: null, mrp: null }; products.set(l.sku, p); issues.push({ severity: 'info', code: 'sku_not_in_itemdb', sheet: 'STO', message: `SKU ${l.sku} is used on STO ${l.ro} but is not in ItemDataBase; product will be created` }); }
+      if (!p) { p = { sku: l.sku, displaySku: l.sku, upcs: [], itemCodes: [], name: null, hsn: null, boxQty: null, landing: null, mrp: null, boxL: null, boxB: null, boxH: null, boxW: null }; products.set(l.sku, p); issues.push({ severity: 'info', code: 'sku_not_in_itemdb', sheet: 'STO', message: `SKU ${l.sku} is used on STO ${l.ro} but is not in ItemDataBase; product will be created` }); }
       if (l.upc && !p.upcs.includes(l.upc)) p.upcs.push(l.upc);
       if (l.itemCode && !p.itemCodes.includes(l.itemCode)) p.itemCodes.push(l.itemCode);
       p.name ??= l.description; p.hsn ??= l.hsn; p.landing ??= l.landing; p.mrp ??= l.mrp;

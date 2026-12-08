@@ -3,8 +3,30 @@ import { stockAlerts, stoAlerts, outstanding, isOpenRequirement, type Alert, typ
 import type { Settings } from '../engine/settings';
 import { factoryId, postTxn } from './inventory';
 import { audit } from './audit';
+import { productIndex } from './planner';
 
-export interface LineFilters { q?: string; warehouseId?: string; status?: string; priority?: string; from?: string; to?: string }
+export interface LineFilters {
+  q?: string; warehouseId?: string; status?: string; priority?: string; from?: string; to?: string;
+  /** advanced */ statuses?: string[]; skus?: string[]; ros?: string[]; expFrom?: string; expTo?: string; dispFrom?: string; dispTo?: string; qtyMin?: number; qtyMax?: number; shortOnly?: boolean;
+}
+
+export const BLINKIT_STATUSES = ['planned', 'dispatched', 'delivered', 'cancelled', 'expired', 'needs_review'];
+
+/** One reader for the STO filters, used by the page and by the Excel export so both always agree. */
+export function lineFiltersFromParams(g: (k: string) => string | null | undefined): LineFilters {
+  const v = (k: string) => { const x = g(k); return x && x.trim() ? x.trim() : undefined; };
+  const dt = (k: string) => { const x = v(k); return x && /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : undefined; };
+  const id = (k: string) => { const x = v(k); return x && /^[0-9a-f-]{36}$/i.test(x) ? x : undefined; };
+  const list = (k: string) => (v(k) ?? '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean).slice(0, 500);
+  const num = (k: string) => { const x = v(k); const n = x === undefined ? NaN : Number(x); return Number.isFinite(n) && n >= 0 ? n : undefined; };
+  const st = list('st').filter(x => BLINKIT_STATUSES.includes(x));
+  const skus = list('skus'); const ros = list('ros'); const status = v('status');
+  return {
+    q: v('q'), warehouseId: id('wh'), status: status && BLINKIT_STATUSES.includes(status) ? status : undefined, priority: v('priority'), from: dt('from'), to: dt('to'),
+    statuses: st.length ? st : undefined, skus: skus.length ? skus : undefined, ros: ros.length ? ros : undefined,
+    expFrom: dt('expFrom'), expTo: dt('expTo'), dispFrom: dt('dispFrom'), dispTo: dt('dispTo'), qtyMin: num('qmin'), qtyMax: num('qmax'), shortOnly: v('short') === '1' ? true : undefined,
+  };
+}
 
 function where(f: LineFilters) {
   const c: string[] = ['true']; const p: unknown[] = [];
@@ -15,6 +37,16 @@ function where(f: LineFilters) {
   if (f.priority) add('s.priority = ?', f.priority);
   if (f.from) add('s.created_date >= ?::date', f.from);
   if (f.to) add('s.created_date <= ?::date', f.to);
+  if (f.statuses?.length) add('i.status::text = any(?::text[])', f.statuses);
+  if (f.skus?.length) add('upper(p.sku) = any(?::text[])', f.skus.map(s => s.trim().toUpperCase()));
+  if (f.ros?.length) add('s.ro_number = any(?::text[])', f.ros);
+  if (f.expFrom) add('s.expected_date >= ?::date', f.expFrom);
+  if (f.expTo) add('s.expected_date <= ?::date', f.expTo);
+  if (f.dispFrom) add('i.dispatch_date >= ?::date', f.dispFrom);
+  if (f.dispTo) add('i.dispatch_date <= ?::date', f.dispTo);
+  if (f.qtyMin != null) add('i.qty_required >= ?', f.qtyMin);
+  if (f.qtyMax != null) add('i.qty_required <= ?', f.qtyMax);
+  if (f.shortOnly) c.push('i.short_dispatch > 0');
   return { sql: c.join(' and '), p };
 }
 
@@ -123,4 +155,63 @@ export async function editBlinkitLine(tx: Tx, actor: string, itemId: string, e: 
     await tx.query(`update blinkit_stos set expected_date = $2::date where id = $1::uuid`, [it.sto_id, e.expectedDate]);
     await audit(tx, actor, 'update', 'blinkit_stos', it.sto_id, { sto: it.ro_number, expected_date: it.expected }, { sto: it.ro_number, expected_date: e.expectedDate });
   }
+}
+
+// ---------------------------------------------------------------- new STO entered by hand
+
+export interface NewSto { ro: string; warehouseId: string; createdDate: string; expectedDate?: string | null; priority?: string | null; items: { sku: string; qty: number }[] }
+
+/** Creates an STO with PLANNED lines (what Blinkit asked for). Dispatching is done afterwards, line by line, as for any other STO. */
+export async function createSto(tx: Tx, actor: string, o: NewSto) {
+  const ro = o.ro.trim(); if (!ro) throw new Error('Enter the STO number');
+  if ((await tx.query(`select 1 from blinkit_stos where ro_number = $1`, [ro])).length) throw new Error(`STO ${ro} already exists`);
+  const [wh] = await tx.query<{ id: string; name: string }>(`select id, name from warehouses where id = $1::uuid and kind = 'blinkit_wh'`, [o.warehouseId]);
+  if (!wh) throw new Error('Choose the Blinkit warehouse');
+  const idx = await productIndex(tx);
+  const unknown: string[] = []; const merged = new Map<string, number>();
+  for (const i of o.items) {
+    const q = Math.round(Number(i.qty)); const s = String(i.sku ?? '').trim(); if (!s && !q) continue;
+    const pid = idx.resolve({ sku: s, asin: null, upc: s });
+    if (!pid) { unknown.push(s || '(blank)'); continue; }
+    if (!(q > 0) || q > 10_000_000) throw new Error(`Enter a quantity above zero for ${idx.name.get(pid)}`);
+    merged.set(pid, (merged.get(pid) ?? 0) + q);
+  }
+  if (unknown.length) throw new Error(`Not in the SKU Master: ${unknown.join(', ')}`);
+  if (!merged.size) throw new Error('Add at least one SKU with a quantity');
+  const [sto] = await tx.query<{ id: string }>(`insert into blinkit_stos (ro_number, warehouse_id, created_date, expected_date, priority) values ($1,$2::uuid,$3::date,$4::date,$5) returning id`,
+    [ro, wh.id, o.createdDate, o.expectedDate ?? null, o.priority?.trim() || null]);
+  const ids = [...merged.keys()];
+  const prod = await tx.query<any>(`select p.id, p.display_sku, p.name, p.hsn_code, p.landing_rate::float landing, p.mrp::float mrp,
+      (select value from sku_identifiers where product_id = p.id and kind = 'upc' order by created_at limit 1) upc,
+      (select value from sku_identifiers where product_id = p.id and kind = 'item_code' order by created_at limit 1) item_code
+    from products p where p.id = any($1::uuid[])`, [ids]);
+  for (const p of prod) {
+    const [row] = await tx.query<{ id: string }>(`insert into blinkit_sto_items (sto_id, product_id, line_key, upc, item_code, hsn_code, description, landing_rate, mrp, qty_required, status)
+      values ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,'planned') returning id`, [sto.id, p.id, p.display_sku, p.upc, p.item_code, p.hsn_code, p.name, p.landing, p.mrp, merged.get(p.id)]);
+    await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,null,'planned',$2::uuid,'manual')`, [row.id, actor]);
+  }
+  await audit(tx, actor, 'create', 'blinkit_stos', sto.id, null, { sto: ro, warehouse: wh.name, lines: prod.length, units: [...merged.values()].reduce((a, b) => a + b, 0), created: o.createdDate, expected: o.expectedDate ?? null });
+  return { id: sto.id, lines: prod.length };
+}
+
+// ---------------------------------------------------------------- dispatch summary ("Took a SS" sheet)
+
+export interface SummaryLine { sku: string; qty: number; short: number; boxQty: number; l: number | null; b: number | null; h: number | null; w: number | null }
+/** STOs that have something dispatched, newest first — the list to pick from. */
+export async function stosWithDispatches(tx: Tx) {
+  return tx.query<{ ro: string; warehouse: string | null; created: string | null; lines: number; units: number }>(`
+    select s.ro_number ro, wh.name warehouse, s.created_date::text created, count(*)::int lines, sum(i.qty_dispatched)::int units
+      from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join warehouses wh on wh.id = s.warehouse_id
+     where i.status = 'dispatched' group by s.id, s.ro_number, wh.name, s.created_date order by s.created_date desc nulls last, s.ro_number desc limit 400`);
+}
+/** The dispatched lines of one STO with each SKU's carton size, exactly what the sheet needs to work out boxes, volume and weight. */
+export async function stoSummary(tx: Tx, ro: string): Promise<{ ro: string; warehouse: string | null; lines: SummaryLine[] } | null> {
+  const [h] = await tx.query<{ warehouse: string | null }>(`select wh.name warehouse from blinkit_stos s left join warehouses wh on wh.id = s.warehouse_id where s.ro_number = $1`, [ro]);
+  if (!h) return null;
+  const lines = await tx.query<any>(`
+    select coalesce(p.display_sku, i.line_key) sku, sum(i.qty_dispatched)::int qty, sum(i.short_dispatch)::int short, coalesce(p.box_qty, 1) box_qty,
+           p.box_l::float l, p.box_b::float b, p.box_h::float h, p.box_weight::float w
+      from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join products p on p.id = i.product_id
+     where s.ro_number = $1 and i.status = 'dispatched' group by 1, p.box_qty, p.box_l, p.box_b, p.box_h, p.box_weight order by 1`, [ro]);
+  return { ro, warehouse: h.warehouse, lines: lines.map((r: any) => ({ sku: r.sku, qty: r.qty, short: r.short, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w })) };
 }

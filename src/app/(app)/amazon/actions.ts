@@ -5,11 +5,12 @@ import { guarded, requireAccess, requireUser } from '@/lib/auth/session';
 import { canChangeRestriction, assertCan } from '@/lib/auth/permissions';
 import { today } from '@/lib/cn';
 import { loadSettings } from '@/lib/services/settings';
-import { amazonPlanRows, createShipment, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
+import { amazonPlanRows, createShipment, deletePlan, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
 import { analyseShipmentFile, commitShipmentFile, createShipmentBySku, editShipmentLine, type ShipPreview } from '@/lib/services/shipments';
 import { readUploadedFile } from '@/lib/upload';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const timeOf = (v?: string | null) => (v && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
 const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
 const done = () => { for (const p of ['/amazon', '/', '/planning', '/warehouse']) revalidatePath(p); };
 
@@ -21,7 +22,7 @@ export async function createShipmentAction(input: { ref: string; appointmentDate
       const settings = await loadSettings(tx);
       const rows = new Map((await amazonPlanRows(tx, settings)).map(r => [r.productId, r]));
       const items = input.items.map(i => { const r = rows.get(i.productId); const qty = Math.round(i.qty); return { productId: i.productId, qty, boxQty: r && r.boxQty > 0 ? Math.ceil(qty / r.boxQty) : null }; });
-      return createShipment(tx, u.id, { ref: input.ref.slice(0, 60), appointmentDate: date(input.appointmentDate), appointmentTime: input.appointmentTime?.slice(0, 20) ?? null, items });
+      return createShipment(tx, u.id, { ref: input.ref.slice(0, 60), appointmentDate: date(input.appointmentDate), appointmentTime: timeOf(input.appointmentTime), items });
     });
     done(); return r;
   });
@@ -44,6 +45,15 @@ export async function savePlanAction(name: string, adjust: Record<string, { qty?
       return savePlan(tx, u.id, (name.trim() || `Plan ${today()}`).slice(0, 120), settings, rows, clean);
     });
     revalidatePath('/amazon'); return { id };
+  });
+}
+
+export async function deletePlanAction(id: string) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!uuid.test(id)) throw new Error('Invalid request');
+    await getDb().tx(u.id, tx => deletePlan(tx, u.id, id));
+    revalidatePath('/amazon');
   });
 }
 
@@ -94,11 +104,11 @@ export async function addRestrictionAction(sku: string, reason: string) {
 
 // ---- manual shipment creation, shipment files and edits ------------------------------------------------
 
-export async function createShipmentBySkuAction(input: { ref: string; appointmentDate?: string | null; items: { sku: string; qty: number }[] }) {
+export async function createShipmentBySkuAction(input: { ref: string; appointmentDate?: string | null; appointmentTime?: string | null; items: { sku: string; qty: number }[] }) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!Array.isArray(input.items) || input.items.length > 500) throw new Error('Invalid request');
-    const r = await getDb().tx(u.id, tx => createShipmentBySku(tx, u.id, { ref: String(input.ref ?? '').slice(0, 60), appointmentDate: date(input.appointmentDate), items: input.items.map(i => ({ sku: String(i.sku ?? '').slice(0, 80), qty: Number(i.qty) })) }));
+    const r = await getDb().tx(u.id, tx => createShipmentBySku(tx, u.id, { ref: String(input.ref ?? '').slice(0, 60), appointmentDate: date(input.appointmentDate), appointmentTime: timeOf(input.appointmentTime), items: input.items.map(i => ({ sku: String(i.sku ?? '').slice(0, 80), qty: Number(i.qty) })) }));
     done(); return r;
   });
 }
@@ -124,14 +134,14 @@ export async function commitShipmentFileAction(fd: FormData) {
   });
 }
 
-export async function editShipmentLineAction(itemId: string, e: { qty?: number | null; apptDate?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }) {
+export async function editShipmentLineAction(itemId: string, e: { qty?: number | null; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!uuid.test(itemId)) throw new Error('Invalid request');
     const d = (v: string | null | undefined) => { if (v === undefined) return undefined; if (v === null || v === '') return null; const x = date(v); if (!x) throw new Error('Enter valid dates'); return x; };
     const qty = e.qty == null || (e.qty as unknown) === '' ? null : Math.round(Number(e.qty));
     if (qty != null && !Number.isFinite(qty)) throw new Error('Quantity must be a number');
-    await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate) }, today()));
+    await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), apptTime: e.apptTime === undefined ? undefined : e.apptTime === null || e.apptTime === '' ? null : (timeOf(e.apptTime) ?? (() => { throw new Error('Enter the appointment time as HH:MM'); })()), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate) }, today()));
     done(); revalidatePath('/planner');
   });
 }

@@ -1,11 +1,11 @@
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { getDb } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
 import { lastUploads, openShipments, openStos, plannerRows, plannerSettings, type Channel } from '@/lib/services/planner';
 import { Card, Notice, PageHeader, SimpleTable, Stat, btnCls, inputCls } from '@/components/ui';
-import { cn } from '@/lib/cn';
 import { fmt } from '@/lib/cn';
 import { PlannerTable } from './planner-table';
 import { UploadPanel, type LastUpload } from './uploads';
@@ -15,7 +15,8 @@ const num = (v: string | string[] | undefined) => { const s = one(v); const n = 
 
 export default async function PlannerPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
-  const ch: Channel = one(sp.ch) === 'blinkit' ? 'blinkit' : 'amazon';
+  if (one(sp.ch) === 'blinkit') redirect('/planner');
+  const ch = 'amazon' as Channel;
   const bl = ch === 'blinkit';
   const user = await requireAccess(ch, 'read');
   const canWrite = can(user, ch, 'write');
@@ -32,15 +33,12 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const pct = (x: number) => `${Math.round(x * 100)}%`;
   const qs = new URLSearchParams(Object.entries({ w7: opts.w7, w15: opts.w15, w30: opts.w30, cover: opts.cover }).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)])).toString();
   const chQs = (c: Channel) => (c === 'blinkit' ? '?ch=blinkit' : '');
-  const tab = (c: Channel, label: string) => <Link href={`/planner${chQs(c)}`} className={cn('rounded-md px-4 py-1.5 text-sm font-semibold', ch === c ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-100')}>{label}</Link>;
   const noStock = !d.last.some(l => l.kind === 'inventory');
 
   return (
     <>
       <PageHeader title={bl ? 'Blinkit Planner' : 'Shipment Planner'} sub={bl ? 'Blinkit — decide how much to send, using what is selling, what Blinkit has in stock, what is on the way and what Blinkit has already asked for' : 'Amazon — decide how much to send, using what is selling, what is in stock, what is on the way and what is already planned'}
         actions={<a className={btnCls()} href={`/api/export/${bl ? 'planner-blinkit' : 'planner'}${qs ? `?${qs}` : ''}`}>Export Excel</a>} />
-
-      <div className="mb-4 inline-flex gap-1 rounded-lg border border-border bg-panel p-1" role="tablist" aria-label="Channel">{tab('amazon', 'Amazon')}{tab('blinkit', 'Blinkit')}</div>
 
       <UploadPanel channel={ch} last={last} canWrite={canWrite} />
 

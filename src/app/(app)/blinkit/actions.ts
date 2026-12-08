@@ -2,7 +2,7 @@
 import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
-import { editBlinkitLine, setBlinkitLineStatus } from '@/lib/services/blinkit';
+import { createSto, editBlinkitLine, setBlinkitLineStatus } from '@/lib/services/blinkit';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
@@ -28,5 +28,18 @@ export async function editBlinkitLineAction(itemId: string, o: { qty?: number | 
     if (o.expectedDate && !exp) throw new Error('Enter a valid date');
     await getDb().tx(u.id, tx => editBlinkitLine(tx, u.id, itemId, { qty, expectedDate: exp }));
     for (const p of ['/blinkit', '/', '/planning']) revalidatePath(p);
+  });
+}
+
+export async function createStoAction(input: { ro: string; warehouseId: string; createdDate: string; expectedDate?: string | null; priority?: string | null; items: { sku: string; qty: number }[] }) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (!Array.isArray(input.items) || input.items.length > 500 || !uuid.test(String(input.warehouseId))) throw new Error('Invalid request');
+    const created = date(input.createdDate); if (!created) throw new Error('Enter the STO date');
+    const expected = input.expectedDate ? date(input.expectedDate) : null; if (input.expectedDate && !expected) throw new Error('Enter a valid expected date');
+    const r = await getDb().tx(u.id, tx => createSto(tx, u.id, { ro: String(input.ro ?? '').slice(0, 60), warehouseId: input.warehouseId, createdDate: created, expectedDate: expected, priority: input.priority?.slice(0, 40) ?? null,
+      items: input.items.map(i => ({ sku: String(i.sku ?? '').slice(0, 80), qty: Number(i.qty) })) }));
+    for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+    return r;
   });
 }

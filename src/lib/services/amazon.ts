@@ -2,6 +2,7 @@ import type { Tx } from '../db/types';
 import { amazonReplenishment, blendedVelocity, roundToBox, type AmazonResult } from '../engine/amazon';
 import type { Settings } from '../engine/settings';
 import { factoryId, postTxn } from './inventory';
+import { audit } from './audit';
 
 export interface AmazonPlanRow extends AmazonResult {
   productId: string; asin: string | null; name: string | null; boxQty: number; hsn: string | null; declaredValue: number | null;
@@ -78,6 +79,13 @@ export async function savePlan(tx: Tx, actor: string, name: string, s: Settings,
       [p.id, r.productId, r.required, r.recommendedQty, r.recommendedBoxes, aq, aq == null ? null : roundToBox(aq, r.boxQty, s.amazon).boxes, a?.remarks ?? null, JSON.stringify(r.trace)]);
   }
   return p.id;
+}
+/** Removes a saved plan (its lines go with it). Shipments already created from it are not touched. */
+export async function deletePlan(tx: Tx, actor: string, id: string) {
+  const [p] = await tx.query<{ name: string; items: number }>(`select a.name, (select count(*)::int from amazon_plan_items i where i.plan_id = a.id) items from amazon_plans a where a.id = $1::uuid for update`, [id]);
+  if (!p) throw new Error('This plan was already deleted');
+  await tx.query(`delete from amazon_plans where id = $1::uuid`, [id]);
+  await audit(tx, actor, 'delete', 'amazon_plans', id, { name: p.name, skus: p.items }, null);
 }
 export { blendedVelocity };
 

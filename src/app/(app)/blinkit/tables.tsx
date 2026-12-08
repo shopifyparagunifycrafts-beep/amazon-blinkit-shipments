@@ -8,7 +8,7 @@ const SEV = { high: 'red', medium: 'amber', low: 'blue' } as const;
 
 export function AlertsTable({ rows, initialKind }: { rows: AlertRow[]; initialKind?: string }) {
   return (
-    <DataTable rows={rows} rowKey={(r) => r.kind + r.ro + r.sku + r.message} csvName="blinkit-alerts" searchPlaceholder="Search SKU, STO, warehouse…" pageSize={100} initialFilters={initialKind ? { kind: ALERT_LABEL[initialKind] ?? initialKind } : undefined}
+    <DataTable rows={rows} rowKey={(r) => r.kind + r.ro + r.sku + r.message} csvName="blinkit-alerts" viewScope="blinkit-alerts" searchPlaceholder="Search SKU, STO, warehouse…" pageSize={100} initialFilters={initialKind ? { kind: ALERT_LABEL[initialKind] ?? initialKind } : undefined}
       cols={[
         { key: 'severity', label: 'Severity', filter: true, render: r => <Badge tone={SEV[r.severity as keyof typeof SEV] ?? 'gray'}>{r.severity}</Badge> },
         { key: 'kind', label: 'Alert', filter: true, value: r => ALERT_LABEL[r.kind] ?? r.kind },
@@ -21,11 +21,11 @@ export function AlertsTable({ rows, initialKind }: { rows: AlertRow[]; initialKi
 export type FlowRow = { id: string; warehouse: string; sku: string; pending: number; requirement: number; dispatched: number; inTransit: number; stale: number; received: number; short: number };
 export function FlowsTable({ rows }: { rows: FlowRow[] }) {
   return (
-    <DataTable rows={rows} rowKey={r => r.id} csvName="blinkit-warehouse-flows" searchPlaceholder="Search SKU…" pageSize={100}
+    <DataTable rows={rows} rowKey={r => r.id} csvName="blinkit-warehouse-flows" viewScope="blinkit-flows" searchPlaceholder="Search SKU…" pageSize={100}
       cols={[
         { key: 'warehouse', label: 'Warehouse', filter: true }, { key: 'sku', label: 'SKU' },
-        { key: 'requirement', label: 'Current requirement', num: true }, { key: 'pending', label: 'Pending STO', num: true }, { key: 'dispatched', label: 'Dispatched (all)', num: true },
-        { key: 'inTransit', label: 'In transit', num: true }, { key: 'stale', label: 'Dispatched, long overdue', num: true }, { key: 'received', label: 'Received', num: true }, { key: 'short', label: 'Short', num: true },
+        { key: 'requirement', label: 'Current requirement', num: true, total: true }, { key: 'pending', label: 'Pending STO', num: true, total: true }, { key: 'dispatched', label: 'Dispatched (all)', num: true, total: true },
+        { key: 'inTransit', label: 'In transit', num: true, total: true }, { key: 'stale', label: 'Dispatched, long overdue', num: true, total: true }, { key: 'received', label: 'Received', num: true, total: true }, { key: 'short', label: 'Short', num: true, total: true },
       ]} />
   );
 }

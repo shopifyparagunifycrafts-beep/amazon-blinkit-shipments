@@ -5,7 +5,7 @@ import { Notice, btnCls, inputCls } from '@/components/ui';
 import { createSkuAction, updateSkuAction } from './actions';
 
 type P = Record<string, any>;
-const NUM = ['gst_percent', 'box_qty', 'moq', 'safety_stock_qty', 'min_stock_level', 'mfg_lead_time_days', 'supplier_lead_time_days', 'landing_rate'];
+const NUM = ['gst_percent', 'box_qty', 'moq', 'safety_stock_qty', 'min_stock_level', 'mfg_lead_time_days', 'supplier_lead_time_days', 'landing_rate', 'box_l', 'box_b', 'box_h', 'box_weight'];
 const FIELDS: { k: string; label: string; hint?: string; type?: 'text' | 'num' | 'select' | 'bool'; opts?: string[] }[] = [
   { k: 'name', label: 'Name' }, { k: 'category', label: 'Category' }, { k: 'hsn_code', label: 'HSN code' }, { k: 'gst_percent', label: 'GST %', type: 'num' },
   { k: 'box_qty', label: 'Box quantity (pcs per carton)', type: 'num', hint: 'Recommendations are rounded up to whole boxes' },
@@ -14,6 +14,8 @@ const FIELDS: { k: string; label: string; hint?: string; type?: 'text' | 'num' |
   { k: 'min_stock_level', label: 'Minimum stock level', type: 'num' }, { k: 'mfg_lead_time_days', label: 'Manufacturing lead time (days)', type: 'num', hint: 'Blank = default from Settings' },
   { k: 'supplier_lead_time_days', label: 'Supplier lead time (days)', type: 'num' },
   { k: 'landing_rate', label: 'Landing rate', type: 'num' },
+  { k: 'box_l', label: 'Carton length (in)', type: 'num', hint: 'With breadth, height and weight: used for the Blinkit dispatch summary' }, { k: 'box_b', label: 'Carton breadth (in)', type: 'num' },
+  { k: 'box_h', label: 'Carton height (in)', type: 'num' }, { k: 'box_weight', label: 'Carton weight (kg)', type: 'num' },
   { k: 'sold_on_amazon', label: 'Sold on Amazon', type: 'bool' }, { k: 'sold_on_blinkit', label: 'Sold on Blinkit', type: 'bool' }, { k: 'active', label: 'Active', type: 'bool' },
 ];
 

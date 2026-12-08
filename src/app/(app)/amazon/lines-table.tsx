@@ -12,14 +12,15 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const [sel, setSel] = useState<string[]>([]);
   const [edit, setEdit] = useState<AmazonLineRow | null>(null);
-  const [ev, setEv] = useState({ qty: '', appt: '', disp: '', deliv: '' });
+  const [ev, setEv] = useState({ qty: '', appt: '', time: '', disp: '', deliv: '' });
   const [editErr, setEditErr] = useState<string | null>(null);
-  const openEdit = (r: AmazonLineRow) => { setEdit(r); setEditErr(null); setEv({ qty: String(r.qty), appt: r.apptDate ?? '', disp: r.dispatchDate ?? '', deliv: r.deliveredDate ?? '' }); };
+  const openEdit = (r: AmazonLineRow) => { setEdit(r); setEditErr(null); setEv({ qty: String(r.qty), appt: r.apptDate ?? '', time: r.apptTime ?? '', disp: r.dispatchDate ?? '', deliv: r.deliveredDate ?? '' }); };
   const saveEdit = () => start(async () => {
     if (!edit) return;
-    const e: { qty?: number; apptDate?: string | null; dispatchDate?: string | null; deliveredDate?: string | null } = {};
+    const e: { qty?: number; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null } = {};
     if (ev.qty !== String(edit.qty)) e.qty = Number(ev.qty);
     if (ev.appt !== (edit.apptDate ?? '')) e.apptDate = ev.appt || null;
+    if (ev.time !== (edit.apptTime ?? '')) e.apptTime = ev.time || null;
     if (ev.disp !== (edit.dispatchDate ?? '')) e.dispatchDate = ev.disp || null;
     if (ev.deliv !== (edit.deliveredDate ?? '')) e.deliveredDate = ev.deliv || null;
     if (!Object.keys(e).length) { setEdit(null); return; }
@@ -36,9 +37,9 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
   };
   const cols: Col<AmazonLineRow>[] = [
     { key: 'ref', label: 'Shipment', render: r => <span className="font-medium">{r.ref}</span> },
-    { key: 'apptDate', label: 'Appointment' },
+    { key: 'apptDate', label: 'Appointment date' }, { key: 'apptTime', label: 'Time' },
     { key: 'sku', label: 'SKU', render: r => <span>{r.sku}{r.restricted && <span className="ml-1"><Badge tone="red">restricted</Badge></span>}</span> },
-    { key: 'qty', label: 'Qty', num: true }, { key: 'boxes', label: 'Boxes', num: true },
+    { key: 'qty', label: 'Qty', num: true, total: true }, { key: 'boxes', label: 'Boxes', num: true, total: true },
     { key: 'status', label: 'Status', filter: true, render: r => <span title={r.note ?? ''}><StatusBadge s={r.status} />{r.note && <span className="ml-1 text-xs text-violet-600">⚑</span>}</span> },
     { key: 'dispatchDate', label: 'Dispatched' }, { key: 'deliveredDate', label: 'Delivered' },
     { key: 'act', label: '', sortable: false, render: r => canWrite ? (
@@ -56,7 +57,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
   return (
     <>
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-      <DataTable rows={rows} cols={cols} rowKey={r => r.id} selectable={canWrite} onSelectionChange={setSel} csvName="amazon-shipments" searchPlaceholder="Search shipment ID or SKU…" initialQuery={initialQuery}
+      <DataTable rows={rows} cols={cols} rowKey={r => r.id} selectable={canWrite} onSelectionChange={setSel} csvName="amazon-shipments" viewScope="amazon-shipments" searchPlaceholder="Search shipment ID or SKU…" initialQuery={initialQuery}
         initialFilters={initialStatus ? { status: initialStatus } : undefined} pageSize={100}
         toolbar={canWrite ? (
           <span className="flex items-center gap-1.5">
@@ -73,6 +74,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
             <div className="grid grid-cols-2 gap-3">
               <label className="text-xs text-muted">Quantity<input className={`${inputCls} mt-1 block w-full text-right`} inputMode="numeric" disabled={edit.status !== 'planned'} value={ev.qty} onChange={e => setEv({ ...ev, qty: e.target.value.replace(/[^\d]/g, '') })} /></label>
               <label className="text-xs text-muted">Appointment date (whole shipment)<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.appt} onChange={e => setEv({ ...ev, appt: e.target.value })} /></label>
+              <label className="text-xs text-muted">Appointment time (whole shipment)<input type="time" className={`${inputCls} mt-1 block w-full`} value={ev.time} onChange={e => setEv({ ...ev, time: e.target.value })} /></label>
               {['dispatched', 'delivered'].includes(edit.status) && <label className="text-xs text-muted">Dispatched on<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.disp} onChange={e => setEv({ ...ev, disp: e.target.value })} /></label>}
               {edit.status === 'delivered' && <label className="text-xs text-muted">Delivered on<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.deliv} onChange={e => setEv({ ...ev, deliv: e.target.value })} /></label>}
             </div>

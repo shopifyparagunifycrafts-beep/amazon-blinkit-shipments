@@ -59,8 +59,8 @@ Your Excel files are only ever **read**; the app never writes to them.
 
 ## Put it on Supabase + Vercel
 
-1. **Create / choose a Supabase project** and run the four migrations in order in the SQL editor:
-   `supabase/migrations/0001_schema.sql`, then `0002_settings_stale.sql`, then `0003_planner.sql`, then `0004_blinkit_planner.sql`.
+1. **Create / choose a Supabase project** and run the five migrations in order in the SQL editor:
+   `supabase/migrations/0001_schema.sql`, then `0002_settings_stale.sql`, then `0003_planner.sql`, then `0004_blinkit_planner.sql`, then `0005_views_and_boxes.sql` (or just paste `supabase/setup-all.sql`, which holds all five). For a database that already has 0001–0004, run `npx tsx --env-file=.env.remote scripts/update-remote.ts "<BLINKIT.xlsx>"` — it adds 0005 and fills the carton sizes from the workbook.
 2. **Authentication → Providers → Email:** turn **off “Allow new users to sign up”**. Users are created by a Super Admin on the Users page.
 3. Copy `.env.example` to `.env.local` (and to Vercel → Project → Settings → Environment Variables):
 

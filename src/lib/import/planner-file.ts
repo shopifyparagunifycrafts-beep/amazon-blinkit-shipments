@@ -40,10 +40,20 @@ const first = (headers: string[], names: (string | RegExp)[]): number | null => 
   for (const n of names) { const i = h.findIndex(x => (typeof n === 'string' ? x === n : n.test(x))); if (i >= 0) return i; }
   return null;
 };
+/** An appointment time from Excel (a time cell, a fraction of a day, or text like “2:30 PM”) as HH:MM, or null. */
+export function toHHMM(c: Cell): string | null {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (c instanceof Date) return Number.isNaN(c.getTime()) ? null : `${pad(c.getUTCHours())}:${pad(c.getUTCMinutes())}`;
+  if (typeof c === 'number') { if (c < 0) return null; const mins = Math.round((c % 1) * 1440) % 1440; return `${pad(Math.floor(mins / 60))}:${pad(mins % 60)}`; }
+  const m = /^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*(am|pm)?$/i.exec(String(c ?? '').trim()); if (!m) return null;
+  let h = Number(m[1]); const mi = Number(m[2]); const ap = m[3]?.toLowerCase();
+  if (ap === 'pm' && h < 12) h += 12; if (ap === 'am' && h === 12) h = 0;
+  return h < 24 && mi < 60 ? `${pad(h)}:${pad(mi)}` : null;
+}
 const win = (n: number) => new RegExp(`(^|[^0-9])${n}([^0-9]|$)`);
 
 export function detectMapping(kind: PlannerKind, headers: string[], rows: Cell[][]): Mapping {
-  const m: Mapping = { sku: null, asin: null, upc: null, value: null, v7: null, v15: null, v30: null, transit: null, fc: null, ref: null, date: null, box: null };
+  const m: Mapping = { sku: null, asin: null, upc: null, value: null, v7: null, v15: null, v30: null, transit: null, fc: null, ref: null, date: null, time: null, box: null };
   m.sku = first(headers, ID_SKU); m.asin = first(headers, ID_ASIN); m.upc = first(headers, ID_OTHER);
   const used = new Set([m.sku, m.asin, m.upc]);
   const numericShare = (i: number) => { const s = rows.slice(0, 200).map(r => r[i]).filter(c => c !== null && c !== ''); return s.length ? s.filter(c => toNum(c) !== null).length / s.length : 0; };
@@ -64,6 +74,7 @@ export function detectMapping(kind: PlannerKind, headers: string[], rows: Cell[]
     m.ref = first(headers, ['shipment id', 'shipment', 'shipment no', 'shipment number', 'fba shipment id', 'shipment ref', 'id']);
     m.value = first(headers, ['qty', 'quantity', 'units', 'shipment qty', 'qty to ship', 'shipped qty', 'adjusted qty']);
     m.date = first(headers, ['appointment date', 'appointment', 'date', 'delivery date', 'appt date']);
+    m.time = first(headers, ['appointment time', 'appt time', 'time', 'slot', 'appointment slot']);
     m.box = first(headers, ['boxes', 'box', 'box qty', 'cartons', 'adjusted box qty']);
     if (m.value === null) m.value = firstNumeric();
   }
@@ -71,7 +82,7 @@ export function detectMapping(kind: PlannerKind, headers: string[], rows: Cell[]
 }
 
 export interface Rec { rowNo: number; sku: string | null; asin: string | null; upc: string | null; value: number | null; v7: number | null; v15: number | null; v30: number | null; transit: number | null; fc: string | null;
-  ref: string | null; date: Cell; box: number | null }
+  ref: string | null; date: Cell; time: Cell; box: number | null }
 export interface Bad { rowNo: number; reason: string }
 
 /** Raw records from the chosen columns. Blank rows are skipped; text where a number is expected is reported, never turned into 0. */
@@ -91,7 +102,7 @@ export function extract(kind: PlannerKind, t: Table, m: Mapping): { recs: Rec[];
     if (!sku && !asin && !upc) { bad.push({ rowNo, reason: 'no SKU / ASIN on this row' }); return; }
     const v = num(r, m.value, 'Quantity', rowNo), v7 = num(r, m.v7, '7-day sales', rowNo), v15 = num(r, m.v15, '15-day sales', rowNo), v30 = num(r, m.v30, '30-day sales', rowNo), tr = num(r, m.transit, 'In transit', rowNo), bx = num(r, m.box, 'Boxes', rowNo);
     if ([v, v7, v15, v30, tr, bx].includes('bad')) return;
-    recs.push({ rowNo, sku, asin, upc, value: v as number | null, v7: v7 as number | null, v15: v15 as number | null, v30: v30 as number | null, transit: tr as number | null, fc: txt(r, m.fc), ref: txt(r, m.ref), date: m.date === null ? null : r[m.date], box: bx as number | null });
+    recs.push({ rowNo, sku, asin, upc, value: v as number | null, v7: v7 as number | null, v15: v15 as number | null, v30: v30 as number | null, transit: tr as number | null, fc: txt(r, m.fc), ref: txt(r, m.ref), date: m.date === null ? null : r[m.date], time: m.time === null ? null : r[m.time], box: bx as number | null });
   });
   return { recs, bad };
 }
