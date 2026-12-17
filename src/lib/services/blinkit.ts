@@ -142,6 +142,35 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
 export async function blinkitWarehouses(tx: Tx) {
   return tx.query<{ id: string; name: string }>(`select id, name from warehouses where kind = 'blinkit_wh' order by name`);
 }
+/** The code the Excel import gives a Blinkit warehouse of this name, so a hand-added warehouse and an imported one are the same row. */
+export function blinkitWarehouseCode(name: string): string {
+  return 'BL-' + name.toUpperCase().replace(/[^A-Z0-9]+/g, '-');
+}
+
+/**
+ * Adds Blinkit warehouses by name (so STOs can be raised for them). Only new rows are inserted: a name that already exists
+ * (any capitalisation) is left exactly as it is and reported back.
+ */
+export async function addBlinkitWarehouses(tx: Tx, actor: string, names: string[]): Promise<{ added: string[]; existing: string[] }> {
+  const byKey = new Map<string, string>();                      // first spelling of a name wins
+  for (const n of names.map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean)) if (!byKey.has(n.toLowerCase())) byKey.set(n.toLowerCase(), n);
+  const clean = [...byKey.values()];
+  if (!clean.length) throw new Error('Enter the warehouse name');
+  if (clean.length > 50) throw new Error('Add at most 50 warehouses at a time');
+  const added: string[] = []; const existing: string[] = [];
+  for (const name of clean) {
+    if (name.length < 3 || name.length > 80) throw new Error(`"${name}": the name must be 3 to 80 characters`);
+    if (!/[A-Za-z0-9]/.test(name)) throw new Error(`"${name}": the name needs letters or numbers`);
+    const dup = await tx.query(`select 1 from warehouses where kind = 'blinkit_wh' and lower(name) = lower($1)`, [name]);
+    if (dup.length) { existing.push(name); continue; }
+    const [w] = await tx.query<{ id: string }>(`insert into warehouses (code, name, kind) values ($1, $2, 'blinkit_wh') on conflict do nothing returning id`, [blinkitWarehouseCode(name), name]);
+    if (!w) { existing.push(name); continue; }          // the code belongs to a different warehouse: do not touch it
+    await audit(tx, actor, 'create', 'warehouses', w.id, null, { name, kind: 'blinkit_wh' });
+    added.push(name);
+  }
+  return { added, existing };
+}
+
 export async function blinkitFacets(tx: Tx) {
   const pr = await tx.query<{ priority: string }>(`select distinct priority from blinkit_stos where priority is not null order by 1`);
   return { priorities: pr.map(p => p.priority) };

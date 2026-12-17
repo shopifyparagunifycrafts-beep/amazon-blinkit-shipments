@@ -36,7 +36,7 @@ export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: str
       <datalist id="sto-skus">{skus.map(s => <option key={s} value={s} />)}</datalist>
       <div className="mb-3 flex flex-wrap items-end gap-2">
         <label className="text-xs text-muted">STO number<input className={`${inputCls} mt-1 block w-44`} value={ro} onChange={e => setRo(e.target.value)} /></label>
-        <label className="text-xs text-muted">Blinkit warehouse<select className={`${inputCls} mt-1 block w-52`} value={wh} onChange={e => setWh(e.target.value)}><option value="">Choose…</option>{warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+        <label className="text-xs text-muted">Blinkit warehouse<select className={`${inputCls} mt-1 block w-52`} value={wh} onChange={e => setWh(e.target.value)}><option value="">{warehouses.length ? 'Choose…' : 'None yet — use “+ Add warehouse”'}</option>{warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
         <label className="text-xs text-muted">STO date<input type="date" className={`${inputCls} mt-1 block`} value={created} max={todayIST()} onChange={e => setCreated(e.target.value)} /></label>
         <label className="text-xs text-muted">Expected date<input type="date" className={`${inputCls} mt-1 block`} value={expected} onChange={e => setExpected(e.target.value)} /></label>
         <label className="text-xs text-muted">Appointment expiry<input type="date" className={`${inputCls} mt-1 block`} value={expiry} title="The date Blinkit's appointment expires — type it here, it is not filled in for you" onChange={e => setExpiry(e.target.value)} /></label>

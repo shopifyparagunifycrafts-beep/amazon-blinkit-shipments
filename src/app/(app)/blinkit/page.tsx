@@ -10,6 +10,7 @@ import { ALERT_LABEL } from '@/lib/alert-labels';
 import { LineActions } from './line-actions';
 import { AlertsTable, FlowsTable } from './tables';
 import { NewSto } from './new-sto';
+import { AddWarehouse } from './add-warehouse';
 import { StoSummary } from './summary';
 
 const one = (v: string | string[] | undefined) => { const x = Array.isArray(v) ? v[0] : v; return x && x.trim() ? x.trim() : undefined; };
@@ -93,6 +94,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         </form>
       )}
 
+      {tab === 'sto' && canWrite && <AddWarehouse existing={d.whs.map(w => w.name)} />}
       {tab === 'sto' && canWrite && <NewSto warehouses={d.whs} priorities={d.facets.priorities} skus={d.skus} />}
 
       {tab === 'summary' && <StoSummary options={d.dispatchable} selected={sto ?? ''} data={d.summary} />}

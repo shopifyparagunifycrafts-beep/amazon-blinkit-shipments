@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { readDate } from '@/lib/dates';
-import { createSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
+import { addBlinkitWarehouses, createSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A whole-number field from a form: empty / missing → null (not sent), anything else must be a number. */
@@ -43,6 +43,17 @@ export async function editBlinkitLineAction(itemId: string, o: EditInput) {
     };
     await getDb().tx(u.id, tx => editBlinkitLine(tx, u.id, itemId, e));
     for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+  });
+}
+
+/** One Blinkit warehouse name per line. Names that already exist are left alone. */
+export async function addWarehousesAction(names: string[]) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (!Array.isArray(names) || names.length > 50) throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, tx => addBlinkitWarehouses(tx, u.id, names.map(n => String(n ?? '').slice(0, 120))));
+    for (const p of ['/blinkit', '/warehouse']) revalidatePath(p);
+    return r;
   });
 }
 
