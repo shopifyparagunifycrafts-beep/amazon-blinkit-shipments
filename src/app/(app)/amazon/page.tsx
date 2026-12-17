@@ -3,7 +3,7 @@ import { requireAccess } from '@/lib/auth/session';
 import { can, canChangeRestriction } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
 import { amazonFbaRows, amazonLines, amazonPlanRows, amazonPlans, amazonRestrictions } from '@/lib/services/amazon';
-import { Card, PageHeader, Stat, Tabs, btnCls } from '@/components/ui';
+import { Card, PageHeader, Stat, Tabs, btnCls, DownloadLink } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { PlanTable, type PlanRow } from './plan-table';
 import { LinesTable } from './lines-table';
@@ -41,7 +41,7 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
   return (
     <>
       <PageHeader title="Amazon Management" sub={`Replenishment from FBA stock and sales · cover ${data.settings.amazon.coverDays} days · excluded FCs: ${data.settings.amazon.excludedFcCodes.join(', ') || 'none'}`}
-        actions={tab === 'plan' || tab === 'shipments' ? <a className={btnCls()} href={`/api/export/${exp}`}>Export Excel</a> : undefined} />
+        actions={tab === 'plan' || tab === 'shipments' ? <DownloadLink className={btnCls()} href={`/api/export/${exp}`}>Export Excel</DownloadLink> : undefined} />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Planned, not dispatched" value={fmt(data.c.planned_q)} sub={`${data.c.planned} lines`} href="/amazon?tab=shipments&status=planned" />
         <Stat label="In transit" value={fmt(data.c.transit_q)} sub={`${data.c.transit} lines`} href="/amazon?tab=shipments&status=dispatched" />

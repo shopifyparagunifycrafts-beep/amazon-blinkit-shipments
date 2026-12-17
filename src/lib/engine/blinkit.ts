@@ -3,7 +3,7 @@ import { daysBetween, type LineStatus } from './normalize';
 
 export type AlertKind =
   | 'low_stock' | 'no_stock' | 'requirement_unfulfilled' | 'sto_pending_over_days'
-  | 'not_delivered_over_days' | 'stale_dispatch' | 'appointment_expired' | 'short_dispatch' | 'pending_delivery' | 'cancelled_sto';
+  | 'not_delivered_over_days' | 'stale_dispatch' | 'appointment_expired' | 'short_dispatch' | 'short_receipt' | 'pending_delivery' | 'cancelled_sto';
 
 export interface StoLine {
   id: string; ro: string; warehouse: string | null; sku: string | null; productId: string | null;
@@ -51,6 +51,8 @@ export function stoAlerts(lines: StoLine[], s: Settings, today: string): Alert[]
       out.push({ ...base, kind: 'appointment_expired', severity: 'high', message: `Appointment expired${l.appointmentExpiry ? ' on ' + l.appointmentExpiry : ''}` });
     if ((l.status === 'dispatched' || l.status === 'delivered') && l.shortDispatch > 0)
       out.push({ ...base, kind: 'short_dispatch', severity: 'medium', message: `Dispatched ${l.shortDispatch} fewer than required`, value: l.shortDispatch });
+    if (l.status === 'delivered' && l.shortReceipt > 0)
+      out.push({ ...base, kind: 'short_receipt', severity: 'medium', message: `Blinkit received ${l.shortReceipt} fewer than dispatched`, value: l.shortReceipt });
     if (l.status === 'cancelled') out.push({ ...base, kind: 'cancelled_sto', severity: 'low', message: 'STO line cancelled' });
   }
   return out;

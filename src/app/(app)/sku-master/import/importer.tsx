@@ -1,7 +1,7 @@
 'use client';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
-import { Badge, Card, Notice, btnCls } from '@/components/ui';
+import { Badge, Card, Notice, btnCls, DownloadLink } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { commitSkuImportAction, previewSkuImportAction, type SkuPreview } from '../actions';
 
@@ -19,7 +19,7 @@ export function SkuImporter() {
   return (
     <div className="space-y-4">
       <Card title="1 · Choose a file">
-        <p className="mb-3 text-sm text-muted">One row per SKU. Only the SKU column is required. <b>Blank cells never erase</b> existing data. A UPC / ASIN / item code that already belongs to another SKU is reported and not applied. Add a value in <i>FG Stock (set to)</i> to set the opening factory stock — the difference is posted to the stock ledger. <a className="text-brand" href="/api/export/sku-template">Download the template</a> or <a className="text-brand" href="/api/export/sku-master">export the current master</a> to edit.</p>
+        <p className="mb-3 text-sm text-muted">One row per SKU. Only the SKU column is required. <b>Blank cells never erase</b> existing data. A UPC / ASIN / item code that already belongs to another SKU is reported and not applied. Add a value in <i>FG Stock (set to)</i> to set the opening factory stock — the difference is posted to the stock ledger. <DownloadLink className="text-brand" href="/api/export/sku-template">Download the template</DownloadLink> or <DownloadLink className="text-brand" href="/api/export/sku-master">export the current master</DownloadLink> to edit.</p>
         <div className="flex flex-wrap items-center gap-2">
           <input ref={ref} type="file" accept=".xlsx,.xlsm,.xls,.csv" className="text-sm" onChange={e => { setFile(e.target.files?.[0] ?? null); setPv(null); setOk(null); setErr(null); }} />
           <button type="button" className={btnCls('primary')} disabled={pending || !file} onClick={preview}>{pending && !pv ? 'Reading…' : 'Read & preview'}</button>

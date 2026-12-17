@@ -5,7 +5,7 @@ import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
 import { lastUploads, openShipments, openStos, plannerRows, plannerSettings, type Channel } from '@/lib/services/planner';
-import { Card, Notice, PageHeader, SimpleTable, Stat, btnCls, inputCls } from '@/components/ui';
+import { Card, Notice, PageHeader, SimpleTable, Stat, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { PlannerTable } from './planner-table';
 import { UploadPanel, type LastUpload } from './uploads';
@@ -38,7 +38,7 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PageHeader title={bl ? 'Blinkit Planner' : 'Shipment Planner'} sub={bl ? 'Blinkit — decide how much to send, using what is selling, what Blinkit has in stock, what is on the way and what Blinkit has already asked for' : 'Amazon — decide how much to send, using what is selling, what is in stock, what is on the way and what is already planned'}
-        actions={<a className={btnCls()} href={`/api/export/${bl ? 'planner-blinkit' : 'planner'}${qs ? `?${qs}` : ''}`}>Export Excel</a>} />
+        actions={<DownloadLink className={btnCls()} href={`/api/export/${bl ? 'planner-blinkit' : 'planner'}${qs ? `?${qs}` : ''}`}>Export Excel</DownloadLink>} />
 
       <UploadPanel channel={ch} last={last} canWrite={canWrite} />
 

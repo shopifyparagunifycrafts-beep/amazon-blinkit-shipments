@@ -109,7 +109,10 @@ export function DataTable<T extends object>({ rows, cols, pageSize = 50, searchP
 
   const setSelection = (s: Set<string>) => { setSel(s); onSelectionChange?.([...s]); };
   // when the data changes (e.g. after an action refreshed the page) forget selected rows that no longer exist
+  // This is the "reset state when the data changes" case: it must also tell the parent (onSelectionChange) what survived,
+  // and it only calls setSel when a selected row actually vanished. A deliberate effect, so the rule is waived here only.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSel(prev => {
       if (!prev.size) return prev;
       const liveKeys = new Set(rows.map(rowKey)); const next = new Set([...prev].filter(k => liveKeys.has(k)));
@@ -195,7 +198,7 @@ export function DataTable<T extends object>({ rows, cols, pageSize = 50, searchP
           <tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:px-3 [&_td]:py-1.5">
             {view.map(r => (
               <tr key={rowKey(r)} className={cn('bg-white hover:bg-slate-50', sel.has(rowKey(r)) && 'bg-blue-50', rowClass?.(r))}>
-                {selectable && <td className="sticky left-0 z-[5] w-10 min-w-10 bg-inherit"><input type="checkbox" checked={sel.has(rowKey(r))} onChange={e => { const s = new Set(sel); e.target.checked ? s.add(rowKey(r)) : s.delete(rowKey(r)); setSelection(s); }} aria-label="Select row" /></td>}
+                {selectable && <td className="sticky left-0 z-[5] w-10 min-w-10 bg-inherit"><input type="checkbox" checked={sel.has(rowKey(r))} onChange={e => { const s = new Set(sel); if (e.target.checked) s.add(rowKey(r)); else s.delete(rowKey(r)); setSelection(s); }} aria-label="Select row" /></td>}
                 {cols.map((c, i) => <td key={c.key} className={cn(c.num && 'num', 'whitespace-nowrap', i === 0 && cn(stickyFirst, left0))}>{c.render ? c.render(r) : (typeof val(c, r) === 'number' ? Number(val(c, r)).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : val(c, r) ?? '—')}</td>)}
               </tr>))}
             {!view.length && <tr><td colSpan={cols.length + (selectable ? 1 : 0)} className="py-10 text-center text-muted">No rows match.</td></tr>}
@@ -234,7 +237,7 @@ export function DataTable<T extends object>({ rows, cols, pageSize = 50, searchP
             <div className="mb-1 flex items-center justify-between text-xs"><span className="font-medium">Columns</span>
               <span className="flex gap-3"><button type="button" className="text-brand" onClick={() => setDl({ ...dl, cols: new Set(dataCols.map(c => c.key)) })}>All</button><button type="button" className="text-brand" onClick={() => setDl({ ...dl, cols: new Set() })}>None</button></span></div>
             <div className="mb-3 grid max-h-52 grid-cols-2 gap-x-3 gap-y-1 overflow-auto rounded border border-border p-2 text-sm">
-              {dataCols.map(c => <label key={c.key} className="flex items-center gap-2"><input type="checkbox" checked={dl.cols.has(c.key)} onChange={e => { const s = new Set(dl.cols); e.target.checked ? s.add(c.key) : s.delete(c.key); setDl({ ...dl, cols: s }); }} />{c.label}</label>)}
+              {dataCols.map(c => <label key={c.key} className="flex items-center gap-2"><input type="checkbox" checked={dl.cols.has(c.key)} onChange={e => { const s = new Set(dl.cols); if (e.target.checked) s.add(c.key); else s.delete(c.key); setDl({ ...dl, cols: s }); }} />{c.label}</label>)}
             </div>
             <label className="mb-4 block text-xs text-muted">File name<input className={cn(inputCls, 'mt-1 block w-full')} value={dl.name} onChange={e => setDl({ ...dl, name: e.target.value })} /></label>
             <div className="flex justify-end gap-2">

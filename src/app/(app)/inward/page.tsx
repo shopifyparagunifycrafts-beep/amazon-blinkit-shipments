@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { listInward } from '@/lib/services/warehouse';
-import { Badge, PageHeader, Pager, SimpleTable, Stat, btnCls, inputCls } from '@/components/ui';
+import { Badge, PageHeader, Pager, SimpleTable, Stat, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { InwardForm } from './inward-form';
 
@@ -19,7 +19,7 @@ export default async function Inward({ searchParams }: { searchParams: Promise<R
   const qs = (p: number) => { const u = new URLSearchParams(); for (const [k, v] of Object.entries({ ...f, page: p })) if (v) u.set(k, String(v)); return '/inward?' + u; };
   return (
     <>
-      <PageHeader title="Inward Management" sub="Finished goods received into the factory warehouse" actions={<a className={btnCls()} href="/api/export/inward">Export Excel</a>} />
+      <PageHeader title="Inward Management" sub="Finished goods received into the factory warehouse" actions={<DownloadLink className={btnCls()} href="/api/export/inward">Export Excel</DownloadLink>} />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4"><Stat label="Records (filtered)" value={fmt(d.list.total)} /><Stat label="Units (filtered)" value={fmt(d.list.units)} /></div>
       {can(user, 'inward', 'write') && <InwardForm skus={d.skus} todayStr={today()} />}
       <form method="get" className="mb-3 flex flex-wrap items-end gap-2">

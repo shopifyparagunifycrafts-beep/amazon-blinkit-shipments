@@ -32,6 +32,26 @@ export async function saveUser(tx: Tx, actorId: string, userId: string, o: { ful
   } else for (const [m, g] of Object.entries(defaultAccess('super_admin'))) await tx.query(`insert into user_module_access (user_id, module, can_write, can_approve) values ($1::uuid,$2::module_key,$3,$4)`, [userId, m, g!.write, g!.approve]);
 }
 
+/** Arbitrary constant key for the first-user lock (pg_advisory_xact_lock takes a bigint). */
+const FIRST_USER_LOCK = 727401;
+
+/**
+ * The first person ever to sign in becomes Super Admin; everyone else must be created from the Users page.
+ * Returns true when `id` has a profile afterwards (just created, or already there), false when someone else got in first.
+ *
+ * "Is the table empty?" followed by an insert is a check-then-act race: two simultaneous first sign-ins both read zero
+ * and both become Super Admin, and two requests from the SAME person make the second insert fail on the primary key.
+ * The advisory lock makes concurrent claims queue up; the second one then sees the first one's committed row.
+ * The lock is released automatically when the transaction ends, so it works through a transaction pooler.
+ */
+export async function claimFirstSuperAdmin(tx: Tx, id: string, email: string, fullName: string | null): Promise<boolean> {
+  await tx.query(`select pg_advisory_xact_lock($1::bigint)`, [FIRST_USER_LOCK]);
+  const [{ n }] = await tx.query<{ n: number }>(`select count(*)::int as n from profiles`);
+  if (n > 0) return (await tx.query(`select 1 from profiles where id = $1::uuid`, [id])).length > 0;
+  await insertProfile(tx, id, email, fullName, 'super_admin');
+  return true;
+}
+
 export async function insertProfile(tx: Tx, id: string, email: string, fullName: string | null, role: Role) {
   await tx.query(`insert into profiles (id, email, full_name, role) values ($1::uuid,$2,$3,$4::user_role)`, [id, email, fullName, role]);
   const g = defaultAccess(role);

@@ -72,6 +72,8 @@ Your Excel files are only ever **read**; the app never writes to them.
    | `DATABASE_URL` | Project Settings → Database → **Transaction pooler** (port 6543) |
 
    Do **not** set `PARAGE_LOCAL_DB` or `PARAGE_DEV_AUTH` in production.
+
+   **Open-access mode** (`PARAGE_OPEN_ACCESS=1`, no personal accounts, everyone is Super Admin) additionally **requires `PARAGE_OPEN_ACCESS_PASSWORD`** (12+ characters) in production. Visitors enter it once on `/login` and get a signed 7-day cookie; wrong guesses are slowed and limited per server instance. If the password is missing or too short, the app answers every request with an error instead of opening up. Changing the password signs everyone out. Use per-person Supabase accounts instead if you need to know who did what.
 4. **First sign-in:** create the first user in Supabase → Authentication → Users, then sign in. *The first person to sign in becomes Super Admin*; everyone else is created from the Users page.
 5. **Import the data:** Import Center → upload the Amazon workbook, review the preview (mapping, duplicates, unmapped IDs), confirm; repeat for Blinkit. Re-importing is safe.
 6. **Deploy to Vercel:** import the repository, framework preset *Next.js*, add the variables above. The Import page asks for up to 300 s (`maxDuration`) — this needs a Vercel plan that allows it; uploads up to 30 MB are accepted (`next.config.ts`).

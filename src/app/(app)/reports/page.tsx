@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { getDb } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can, type Module } from '@/lib/auth/permissions';
-import { Badge, Card, PageHeader, Pager, SimpleTable, btnCls, inputCls } from '@/components/ui';
+import { Badge, Card, PageHeader, Pager, SimpleTable, btnCls, inputCls, DownloadLink } from '@/components/ui';
 
 const REPORTS: { kind: string; module: Module; title: string; desc: string }[] = [
   { kind: 'planning-live', module: 'planning', title: 'Main purchase plan (live)', desc: 'Every SKU with stock, requirement, projected demand, safety stock, recommended quantity and priority — plus the settings used.' },
@@ -38,7 +38,7 @@ export default async function Reports({ searchParams }: { searchParams: Promise<
       <PageHeader title="Reports" sub="Excel downloads — figures are recalculated on the server at the moment you download" />
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
         {REPORTS.filter(r => can(user, r.module, 'read')).map(r => (
-          <Card key={r.kind}><div className="flex h-full flex-col justify-between gap-3"><div><div className="font-medium">{r.title}</div><p className="mt-1 text-sm text-muted">{r.desc}</p></div><div><a className={btnCls()} href={`/api/export/${r.kind}`}>Download Excel</a></div></div></Card>
+          <Card key={r.kind}><div className="flex h-full flex-col justify-between gap-3"><div><div className="font-medium">{r.title}</div><p className="mt-1 text-sm text-muted">{r.desc}</p></div><div><DownloadLink className={btnCls()} href={`/api/export/${r.kind}`}>Download Excel</DownloadLink></div></div></Card>
         ))}
       </div>
       {audit && (

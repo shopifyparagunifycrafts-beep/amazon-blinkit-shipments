@@ -3,6 +3,8 @@ import { amazonReplenishment, blendedVelocity, roundToBox, type AmazonResult } f
 import type { Settings } from '../engine/settings';
 import { factoryId, postTxn } from './inventory';
 import { audit } from './audit';
+import { today } from '../cn';
+import { isRealDate, ledgerTime, notBefore, notFuture } from '../dates';
 
 export interface AmazonPlanRow extends AmazonResult {
   productId: string; asin: string | null; name: string | null; boxQty: number; hsn: string | null; declaredValue: number | null;
@@ -59,15 +61,20 @@ export async function createShipment(tx: Tx, actor: string, s: { ref: string; ap
 const NEXT: Record<string, string[]> = { planned: ['dispatched', 'cancelled'], dispatched: ['delivered', 'cancelled'], delivered: [], cancelled: [], needs_review: ['planned', 'dispatched', 'delivered', 'cancelled'], expired: [] };
 
 /** Manual status change. Dispatch takes stock out of the factory through the ledger; cancelling a dispatched line puts it back. */
-export async function setAmazonLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', date?: string | null) {
-  const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.product_id, s.shipment_ref from amazon_shipment_items i join amazon_shipments s on s.id=i.shipment_id where i.id=$1::uuid for update of i`, [itemId]);
+export async function setAmazonLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', date?: string | null, now: string = today()) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.product_id, i.dispatch_date::text dispatch_date, s.shipment_ref from amazon_shipment_items i join amazon_shipments s on s.id=i.shipment_id where i.id=$1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
   if (!NEXT[it.status]?.includes(to)) throw new Error(`A ${it.status} line cannot become ${to}`);
+  // The day recorded: the one the user picked, otherwise today in India (not the database's UTC day).
+  if (date && !isRealDate(date)) throw new Error('Enter a valid date');
+  const on = date || now;
+  if (to === 'dispatched') notFuture(on, now, 'The dispatch date');
+  if (to === 'delivered') { notFuture(on, now, 'The delivery date'); notBefore(on, it.dispatch_date, 'The delivery date', 'the dispatch date'); }
   const wh = await factoryId(tx);
-  if (to === 'dispatched' && it.status !== 'needs_review') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -it.qty, refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} dispatched`, idem: 'amz-dispatch:' + it.id, actor });
-  if (to === 'cancelled' && it.status === 'dispatched') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty, refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} cancelled after dispatch — stock returned`, idem: 'amz-cancel:' + it.id, actor });
-  await tx.query(`update amazon_shipment_items set status=$2::line_status, dispatch_date = case when $2 = 'dispatched' then coalesce($3::date, current_date) else dispatch_date end,
-      delivered_date = case when $2 = 'delivered' then coalesce($3::date, current_date) else delivered_date end, conflict_note = null where id=$1::uuid`, [itemId, to, date ?? null]);
+  if (to === 'dispatched' && it.status !== 'needs_review') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -it.qty, occurred: ledgerTime(on, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} dispatched`, idem: 'amz-dispatch:' + it.id, actor });
+  if (to === 'cancelled' && it.status === 'dispatched') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty, occurred: ledgerTime(date || now, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} cancelled after dispatch — stock returned`, idem: 'amz-cancel:' + it.id, actor });
+  await tx.query(`update amazon_shipment_items set status=$2::line_status, dispatch_date = case when $2 = 'dispatched' then $3::date else dispatch_date end,
+      delivered_date = case when $2 = 'delivered' then $3::date else delivered_date end, conflict_note = null where id=$1::uuid`, [itemId, to, on]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('amazon_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
 }
 

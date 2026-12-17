@@ -2,7 +2,7 @@ import { getDb } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { listOrders } from '@/lib/services/warehouse';
-import { Card, PageHeader, Tabs, btnCls } from '@/components/ui';
+import { Card, PageHeader, Tabs, btnCls, DownloadLink } from '@/components/ui';
 import Link from 'next/link';
 import { OrderCard } from './order-card';
 
@@ -18,7 +18,7 @@ export default async function Manufacturing({ searchParams }: { searchParams: Pr
   return (
     <>
       <PageHeader title="Manufacturing Orders" sub="Orders are created from approved decisions in Main Purchase Planning; goods receipts add to factory stock"
-        actions={<a className={btnCls()} href="/api/export/manufacturing-orders">Export Excel</a>} />
+        actions={<DownloadLink className={btnCls()} href="/api/export/manufacturing-orders">Export Excel</DownloadLink>} />
       <Tabs active={kind} tabs={[{ id: 'mo', label: 'Manufacturing orders', href: '/manufacturing', count: d.c.mo }, { id: 'po', label: 'Purchase orders', href: '/manufacturing?tab=po', count: d.c.po }]} />
       <div className="mb-3 flex flex-wrap gap-1.5 text-xs">
         {[undefined, ...STATUS].map(s => <Link key={s ?? 'all'} href={`/manufacturing?tab=${kind}${s ? `&status=${s}` : ''}`} className={`rounded px-2 py-1 ${status === s ? 'bg-brand text-white' : 'border border-border bg-white hover:bg-slate-50'}`}>{s ? s.replace('_', ' ') : 'All'}</Link>)}

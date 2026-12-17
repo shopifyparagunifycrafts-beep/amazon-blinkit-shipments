@@ -13,7 +13,7 @@ export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: str
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
-  const [ro, setRo] = useState(''); const [wh, setWh] = useState(''); const [created, setCreated] = useState(todayIST()); const [expected, setExpected] = useState(''); const [priority, setPriority] = useState('');
+  const [ro, setRo] = useState(''); const [wh, setWh] = useState(''); const [created, setCreated] = useState(todayIST()); const [expected, setExpected] = useState(''); const [expiry, setExpiry] = useState(''); const [priority, setPriority] = useState('');
   const [lines, setLines] = useState<Line[]>(blank(3));
   const [paste, setPaste] = useState('');
   const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
@@ -25,8 +25,8 @@ export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: str
     setPaste('');
   };
   const create = () => start(async () => {
-    const r = await createStoAction({ ro, warehouseId: wh, createdDate: created, expectedDate: expected || null, priority: priority || null, items: filled.map(l => ({ sku: l.sku, qty: Number(l.qty) })) });
-    if (r.ok) { setMsg({ tone: 'green', text: `STO ${ro} created with ${r.data.lines} SKUs. It shows below as “planned” — dispatch each line when it goes out.` }); setRo(''); setExpected(''); setLines(blank(3)); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
+    const r = await createStoAction({ ro, warehouseId: wh, createdDate: created, expectedDate: expected || null, apptExpiry: expiry || null, priority: priority || null, items: filled.map(l => ({ sku: l.sku, qty: Number(l.qty) })) });
+    if (r.ok) { setMsg({ tone: 'green', text: `STO ${ro} created with ${r.data.lines} SKUs. It shows below as “planned” — dispatch each line when it goes out.` }); setRo(''); setExpected(''); setExpiry(''); setLines(blank(3)); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
   });
   if (!open) return <div className="mb-3 flex items-center gap-3"><button type="button" className={btnCls('primary')} onClick={() => setOpen(true)}>+ New STO</button>{msg && <Notice tone={msg.tone}>{msg.text}</Notice>}</div>;
   return (
@@ -39,6 +39,7 @@ export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: str
         <label className="text-xs text-muted">Blinkit warehouse<select className={`${inputCls} mt-1 block w-52`} value={wh} onChange={e => setWh(e.target.value)}><option value="">Choose…</option>{warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
         <label className="text-xs text-muted">STO date<input type="date" className={`${inputCls} mt-1 block`} value={created} max={todayIST()} onChange={e => setCreated(e.target.value)} /></label>
         <label className="text-xs text-muted">Expected date<input type="date" className={`${inputCls} mt-1 block`} value={expected} onChange={e => setExpected(e.target.value)} /></label>
+        <label className="text-xs text-muted">Appointment expiry<input type="date" className={`${inputCls} mt-1 block`} value={expiry} title="The date Blinkit's appointment expires — type it here, it is not filled in for you" onChange={e => setExpiry(e.target.value)} /></label>
         <label className="text-xs text-muted">Priority<input className={`${inputCls} mt-1 block w-28`} list="sto-priorities" value={priority} onChange={e => setPriority(e.target.value)} /><datalist id="sto-priorities">{priorities.map(p => <option key={p} value={p} />)}</datalist></label>
       </div>
       <div className="space-y-1.5">

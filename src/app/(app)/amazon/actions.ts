@@ -4,6 +4,8 @@ import { getDb } from '@/lib/db';
 import { guarded, requireAccess, requireUser } from '@/lib/auth/session';
 import { canChangeRestriction, assertCan } from '@/lib/auth/permissions';
 import { today } from '@/lib/cn';
+import { readDate } from '@/lib/dates';
+import { publicMessage } from '@/lib/safe-error';
 import { loadSettings } from '@/lib/services/settings';
 import { amazonPlanRows, createShipment, deletePlan, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
 import { analyseShipmentFile, commitShipmentFile, createShipmentBySku, editShipmentLine, type ShipPreview } from '@/lib/services/shipments';
@@ -11,7 +13,8 @@ import { readUploadedFile } from '@/lib/upload';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const timeOf = (v?: string | null) => (v && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
-const date = (v?: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+/** A date from a form: empty → null; anything that is not a real day between 2020 and 2100 is refused with a clear message. */
+const date = (v?: string | null) => readDate(v, 'Date') ?? null;
 const done = () => { for (const p of ['/amazon', '/', '/planning', '/warehouse']) revalidatePath(p); };
 
 export async function createShipmentAction(input: { ref: string; appointmentDate?: string | null; appointmentTime?: string | null; items: { productId: string; qty: number }[] }) {
@@ -72,7 +75,7 @@ export async function bulkLineStatusAction(itemIds: string[], to: 'dispatched' |
     if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 500 || !itemIds.every(i => uuid.test(i))) throw new Error('Invalid request');
     let ok = 0; const failed: string[] = [];
     for (const id of itemIds) {
-      try { await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, id, to, date(on))); ok++; } catch (e: any) { failed.push(e.message); }
+      try { await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, id, to, date(on))); ok++; } catch (e) { failed.push(publicMessage(e)); }
     }
     done(); return { ok, failed: failed.length, firstError: failed[0] ?? null };
   });
@@ -138,7 +141,7 @@ export async function editShipmentLineAction(itemId: string, e: { qty?: number |
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!uuid.test(itemId)) throw new Error('Invalid request');
-    const d = (v: string | null | undefined) => { if (v === undefined) return undefined; if (v === null || v === '') return null; const x = date(v); if (!x) throw new Error('Enter valid dates'); return x; };
+    const d = (v: string | null | undefined) => readDate(v, 'Date');
     const qty = e.qty == null || (e.qty as unknown) === '' ? null : Math.round(Number(e.qty));
     if (qty != null && !Number.isFinite(qty)) throw new Error('Quantity must be a number');
     await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), apptTime: e.apptTime === undefined ? undefined : e.apptTime === null || e.apptTime === '' ? null : (timeOf(e.apptTime) ?? (() => { throw new Error('Enter the appointment time as HH:MM'); })()), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate) }, today()));

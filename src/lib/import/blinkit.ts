@@ -1,6 +1,6 @@
 import type * as XLSX from 'xlsx';
 import { STATUS_RANK, blinkitLineStatus, cleanText, normId, normSku, toDate, toInt, toNum, type LineStatus } from '../engine/normalize';
-import { blank, col, findSheet, rowHash, sheetRows, toRaw, type ColumnMapping, type Issue, type RawRecord, type Row } from './common';
+import { blank, col, rowHash, sheetRows, toRaw, type ColumnMapping, type Issue, type RawRecord, type Row } from './common';
 
 export type StoSheetKind = 'sto' | 'dispatched' | 'delivered' | 'cancelled' | 'expired' | 'additional';
 

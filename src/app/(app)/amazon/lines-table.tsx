@@ -3,6 +3,7 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { DataTable, type Col } from '@/components/data-table';
 import { Badge, Notice, StatusBadge, btnCls, inputCls } from '@/components/ui';
+import { today } from '@/lib/cn';
 import type { AmazonLineRow } from '@/lib/services/amazon';
 import { bulkLineStatusAction, editShipmentLineAction, lineStatusAction } from './actions';
 
@@ -27,7 +28,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
     const r = await editShipmentLineAction(edit.id, e);
     if (r.ok) { setEdit(null); setMsg({ tone: 'green', text: `${edit.ref} · ${edit.sku} updated.` }); router.refresh(); } else setEditErr(r.error);
   });
-  const [on, setOn] = useState(() => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10));
+  const [on, setOn] = useState(() => today());
   const act = (id: string, to: 'dispatched' | 'delivered' | 'cancelled' | 'planned') => start(async () => {
     const r = await lineStatusAction(id, to, on); if (r.ok) { setMsg(null); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
   });
@@ -61,7 +62,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
         initialFilters={initialStatus ? { status: initialStatus } : undefined} pageSize={100}
         toolbar={canWrite ? (
           <span className="flex items-center gap-1.5">
-            <input type="date" className={inputCls} value={on} onChange={e => setOn(e.target.value)} aria-label="Action date" title="Date recorded for dispatch / delivery" />
+            <input type="date" className={inputCls} value={on} max={today()} onChange={e => setOn(e.target.value)} aria-label="Action date" title="Date recorded for dispatch / delivery" />
             <button type="button" className={btnCls()} disabled={pending || !sel.length} onClick={() => bulk('dispatched')}>Dispatch</button>
             <button type="button" className={btnCls()} disabled={pending || !sel.length} onClick={() => bulk('delivered')}>Delivered</button>
             <button type="button" className={btnCls('ghost')} disabled={pending || !sel.length} onClick={() => bulk('cancelled')}>Cancel</button>

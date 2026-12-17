@@ -1,7 +1,7 @@
 'use client';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useTransition } from 'react';
-import { Card, Notice, btnCls, inputCls } from '@/components/ui';
+import { Card, Notice, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { KIND_FIELDS, MAPPING_FIELDS, type Mapping } from '@/lib/import/planner-kinds';
 import type { ShipPreview } from '@/lib/services/shipments';
@@ -78,7 +78,7 @@ function UploadShipments() {
   });
   const fields = MAPPING_FIELDS.filter(f => KIND_FIELDS.shipments.includes(f.key));
   return (
-    <Card title="Upload shipment file" actions={<a className="text-xs text-brand" href="/api/export/shipment-template">Download template</a>}>
+    <Card title="Upload shipment file" actions={<DownloadLink className="text-xs text-brand" href="/api/export/shipment-template">Download template</DownloadLink>}>
       <p className="mb-2 text-xs text-muted">Excel or CSV with a Shipment ID, SKU and Qty on each row (appointment date optional). One file can hold many shipments. Nothing is created until you check the file and press Create.</p>
       <div className="flex flex-wrap items-center gap-2">
         <input ref={ref} type="file" accept=".xlsx,.xls,.xlsm,.csv" className="text-xs" onChange={e => { setFile(e.target.files?.[0] ?? null); setPv(null); setOver({}); setErr(null); setDone(null); }} />

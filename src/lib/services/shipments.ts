@@ -5,6 +5,8 @@ import { sha256 } from '../import/common';
 import { audit } from './audit';
 import { createShipment } from './amazon';
 import { productIndex } from './planner';
+import { today as istToday } from '../cn';
+import { isRealDate, notBefore } from '../dates';
 
 const EPS = 1e-9;
 export interface ShipGroup { ref: string; appt: string | null; apptTime: string | null; exists: boolean; items: { productId: string; sku: string; qty: number; boxes: number | null; restricted: boolean }[]; units: number }
@@ -64,8 +66,8 @@ export async function commitShipmentFile(tx: Tx, actor: string, a: ShipAnalysis)
   if (a.blocking.length) throw new Error(a.blocking[0]);
   let lines = 0;
   for (const g of a.groups) { const r = await createShipment(tx, actor, { ref: g.ref, appointmentDate: g.appt, appointmentTime: g.apptTime, items: g.items.map(i => ({ productId: i.productId, qty: i.qty, boxQty: i.boxes })) }); lines += r.lines; }
-  const [u] = await tx.query<{ id: string }>(`insert into planner_uploads (kind, file_name, file_sha256, snapshot_date, rows_read, skus_matched, rows_unmatched, rows_invalid, summary, created_by) values ('shipments',$1,$2,current_date,$3,$4,0,$5,$6::jsonb,$7::uuid) returning id`,
-    [a.fileName.slice(0, 200), a.sha256, lines, lines, a.badCount, JSON.stringify({ shipments: a.groups.map(g => g.ref) }), actor]);
+  const [u] = await tx.query<{ id: string }>(`insert into planner_uploads (kind, file_name, file_sha256, snapshot_date, rows_read, skus_matched, rows_unmatched, rows_invalid, summary, created_by) values ('shipments',$1,$2,$8::date,$3,$4,0,$5,$6::jsonb,$7::uuid) returning id`,
+    [a.fileName.slice(0, 200), a.sha256, lines, lines, a.badCount, JSON.stringify({ shipments: a.groups.map(g => g.ref) }), actor, istToday()]);
   await audit(tx, actor, 'upload', 'planner_upload', u.id, null, { kind: 'shipments', file: a.fileName, shipments: a.groups.length, lines });
   return { shipments: a.groups.length, lines };
 }
@@ -102,11 +104,15 @@ export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e:
     if (!['dispatched', 'delivered'].includes(it.status)) throw new Error('A dispatch date only exists once the line is dispatched');
     if (e.dispatchDate && e.dispatchDate > today) throw new Error('The dispatch date cannot be in the future');
     if (!e.dispatchDate) throw new Error('A dispatched line needs a dispatch date');
+    if (!isRealDate(e.dispatchDate)) throw new Error('Enter a valid dispatch date');
+    notBefore(e.deliveredDate !== undefined ? e.deliveredDate : it.dl, e.dispatchDate, 'The delivery date', 'the dispatch date');
     await tx.query(`update amazon_shipment_items set dispatch_date = $2::date where id = $1::uuid`, [itemId, e.dispatchDate]);
   }
   if (e.deliveredDate !== undefined && e.deliveredDate !== it.dl) {
     if (it.status !== 'delivered') throw new Error('A delivery date only exists once the line is delivered');
     if (!e.deliveredDate || e.deliveredDate > today) throw new Error('Enter a delivery date that is not in the future');
+    if (!isRealDate(e.deliveredDate)) throw new Error('Enter a valid delivery date');
+    notBefore(e.deliveredDate, e.dispatchDate !== undefined ? e.dispatchDate : it.dd, 'The delivery date', 'the dispatch date');
     await tx.query(`update amazon_shipment_items set delivered_date = $2::date where id = $1::uuid`, [itemId, e.deliveredDate]);
   }
   if (e.apptTime !== undefined && e.apptTime !== (it.appt_time ?? null)) {
@@ -115,6 +121,7 @@ export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e:
     await audit(tx, actor, 'update', 'amazon_shipments', it.shipment_id, { shipment: it.shipment_ref, appointment_time: it.appt_time ?? null }, { shipment: it.shipment_ref, appointment_time: e.apptTime });
   }
   if (e.apptDate !== undefined && e.apptDate !== it.appt) {
+    if (e.apptDate !== null && !isRealDate(e.apptDate)) throw new Error('Enter a valid appointment date');
     await tx.query(`update amazon_shipments set appointment_date = $2::date where id = $1::uuid`, [it.shipment_id, e.apptDate]);
     await audit(tx, actor, 'update', 'amazon_shipments', it.shipment_id, { shipment: it.shipment_ref, appointment_date: it.appt }, { shipment: it.shipment_ref, appointment_date: e.apptDate });
   }

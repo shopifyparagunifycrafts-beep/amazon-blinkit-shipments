@@ -25,7 +25,6 @@ describe.skipIf(!has)('Amazon engine reproduces the spreadsheet (MAIN.1 cached v
   it('matches MAIN.1 stock, in-transit, planned, required, rounded qty and cartons for each SKU', () => {
     const main = sheetRows(wb, 'MAIN.1')!.slice(1).filter(r => r[1]);
     const sales = new Map(parsed.sales.map((s: any) => [s.sku, s]));
-    const box = new Map(parsed.products.map((p: any) => [p.sku, p.boxQty]));
     const fba = new Map<string, any[]>(); parsed.fba.forEach((f: any) => { (fba.get(f.sku) ?? fba.set(f.sku, []).get(f.sku)!).push({ fc: f.fc, inTransitBetweenFc: f.inTransit, endingBalance: f.ending }); });
     const planned = new Map<string, number>(), transit = new Map<string, number>(), reviewSkus = new Set<string>();
     for (const sh of parsed.shipments) for (const it of sh.items) {

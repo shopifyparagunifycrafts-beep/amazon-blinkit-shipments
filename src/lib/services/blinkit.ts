@@ -4,6 +4,8 @@ import type { Settings } from '../engine/settings';
 import { factoryId, postTxn } from './inventory';
 import { audit } from './audit';
 import { productIndex } from './planner';
+import { today } from '../cn';
+import { isRealDate, ledgerTime, notBefore, notFuture } from '../dates';
 
 export interface LineFilters {
   q?: string; warehouseId?: string; status?: string; priority?: string; from?: string; to?: string;
@@ -46,7 +48,7 @@ function where(f: LineFilters) {
   if (f.dispTo) add('i.dispatch_date <= ?::date', f.dispTo);
   if (f.qtyMin != null) add('i.qty_required >= ?', f.qtyMin);
   if (f.qtyMax != null) add('i.qty_required <= ?', f.qtyMax);
-  if (f.shortOnly) c.push('i.short_dispatch > 0');
+  if (f.shortOnly) c.push('(i.short_dispatch > 0 or i.short_receipt > 0)');
   return { sql: c.join(' and '), p };
 }
 
@@ -56,7 +58,8 @@ export async function listStoLines(tx: Tx, f: LineFilters, page: number, pageSiz
   const rows = await tx.query<any>(`
     select i.id, s.expected_date::text expected_date, s.created_date::text created_date, wh.name warehouse, coalesce(p.display_sku, i.line_key) sku, s.ro_number, i.item_code, i.hsn_code, i.upc, i.description,
            i.qty_required, i.qty_dispatched, i.qty_received, i.landing_rate::float landing_rate, i.mrp::float mrp, i.total_amount::float total_amount, i.status, i.status_blank, s.priority,
-           i.short_dispatch, s.appointment_expiry::text appointment_expiry, i.conflict_note
+           i.short_dispatch, i.short_receipt, s.appointment_expiry::text appointment_expiry, i.conflict_note,
+           i.dispatch_date::text dispatch_date, i.delivered_date::text delivered_date, i.cancelled_date::text cancelled_date
       from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id left join products p on p.id=i.product_id left join warehouses wh on wh.id=s.warehouse_id
      where ${w.sql} order by s.created_date desc nulls last, s.ro_number, p.sku limit ${pageSize} offset ${(Math.max(1, page) - 1) * pageSize}`, w.p);
   return { rows, total: n, pages: Math.max(1, Math.ceil(n / pageSize)) };
@@ -70,7 +73,7 @@ export async function loadAlertLines(tx: Tx, today: string): Promise<StoLine[]> 
       from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id left join products p on p.id=i.product_id left join warehouses wh on wh.id=s.warehouse_id
      where i.status in ('planned','dispatched','expired','needs_review')
         or (i.status = 'cancelled' and i.cancelled_date >= $1::date - 30)
-        or (i.status = 'delivered' and i.short_dispatch > 0 and i.delivered_date >= $1::date - 60)`, [today]);
+        or (i.status = 'delivered' and (i.short_dispatch > 0 or i.short_receipt > 0) and i.delivered_date >= $1::date - 60)`, [today]);
   return rows.map((r: any): StoLine => ({ id: r.id, ro: r.ro, warehouse: r.warehouse, sku: r.sku, productId: r.product_id, status: r.status, statusBlank: r.status_blank, createdDate: r.created_date, dispatchDate: r.dispatch_date,
     deliveredDate: r.delivered_date, appointmentExpiry: r.appointment_expiry, qtyRequired: r.qty_required, qtyDispatched: r.qty_dispatched, qtyReceived: r.qty_received, shortDispatch: r.short_dispatch, shortReceipt: r.short_receipt, priority: r.priority }));
 }
@@ -105,25 +108,33 @@ export async function warehouseFlows(tx: Tx, f: { warehouseId?: string; q?: stri
 const NEXT: Record<string, string[]> = { planned: ['dispatched', 'cancelled'], dispatched: ['delivered', 'cancelled', 'expired'], delivered: [], cancelled: [], expired: ['cancelled'], needs_review: ['planned', 'dispatched', 'delivered', 'cancelled'] };
 
 /** Manual STO line workflow. Dispatch moves stock out of the factory ledger; the dispatched qty may be less than required (short). */
-export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null } = {}) {
-  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, i.product_id, s.ro_number from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
+export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null; today?: string } = {}) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, i.product_id, i.dispatch_date::text dispatch_date, s.ro_number from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
   if (!NEXT[it.status]?.includes(to)) throw new Error(`A ${it.status} line cannot become ${to}`);
   const wh = await factoryId(tx);
+  // The day recorded for the action: the one the user picked, otherwise today in India (never the database's own UTC day).
+  const now = o.today ?? today();
+  const on = o.date || now;
+  if (o.date && !isRealDate(o.date)) throw new Error('Enter a valid date');
   if (to === 'dispatched') {
+    notFuture(on, now, 'The dispatch date');
     const q = o.qty ?? it.qty_required;
     if (!Number.isInteger(q) || q < 0 || q > it.qty_required) throw new Error(`Dispatch quantity must be between 0 and ${it.qty_required}`);
     if (!it.product_id) throw new Error('This line has no SKU mapping yet — resolve it in the mapping queue first');
-    if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id, actor });
-    await tx.query(`update blinkit_sto_items set status='dispatched', qty_dispatched=$2, short_dispatch=$3, status_blank=false, dispatch_date=coalesce($4::date,current_date) where id=$1::uuid`, [itemId, q, it.qty_required - q, o.date ?? null]);
+    if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id, actor });
+    await tx.query(`update blinkit_sto_items set status='dispatched', qty_dispatched=$2, short_dispatch=$3, status_blank=false, dispatch_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_required - q, on]);
   } else if (to === 'delivered') {
+    notFuture(on, now, 'The delivery date');
+    notBefore(on, it.dispatch_date, 'The delivery date', 'the dispatch date');
     const q = o.qty ?? it.qty_dispatched;
     if (!Number.isInteger(q) || q < 0 || q > it.qty_dispatched) throw new Error(`Received quantity must be between 0 and ${it.qty_dispatched}`);
-    await tx.query(`update blinkit_sto_items set status='delivered', qty_received=$2, short_receipt=$3, delivered_date=coalesce($4::date,current_date) where id=$1::uuid`, [itemId, q, it.qty_dispatched - q, o.date ?? null]);
+    await tx.query(`update blinkit_sto_items set status='delivered', qty_received=$2, short_receipt=$3, delivered_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_dispatched - q, on]);
   } else if (to === 'cancelled') {
+    notFuture(on, now, 'The cancellation date');
     if (it.status === 'dispatched' && it.product_id && it.qty_dispatched > 0)
-      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty_dispatched, refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id, actor });
-    await tx.query(`update blinkit_sto_items set status='cancelled', cancel_reason=$2, cancelled_date=coalesce($3::date,current_date), status_blank=false where id=$1::uuid`, [itemId, o.reason ?? null, o.date ?? null]);
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty_dispatched, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id, actor });
+    await tx.query(`update blinkit_sto_items set status='cancelled', cancel_reason=$2, cancelled_date=$3::date, status_blank=false where id=$1::uuid`, [itemId, o.reason ?? null, on]);
   } else await tx.query(`update blinkit_sto_items set status=$2::line_status, conflict_note=null where id=$1::uuid`, [itemId, to]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
 }
@@ -142,28 +153,121 @@ export async function blinkitCounts(tx: Tx) {
   return c as { lines: number; planned: number; dispatched: number; delivered: number; cancelled: number; expired: number; review: number; blank: number; stos: number };
 }
 
-/** Manual edit of one STO line (quantity, only while still planned) and/or the STO's expected date. */
-export async function editBlinkitLine(tx: Tx, actor: string, itemId: string, e: { qty?: number | null; expectedDate?: string | null }) {
-  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, s.id sto_id, s.ro_number, s.expected_date::text expected from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
+export interface BlinkitLineEdit {
+  /** required quantity — only while the line is still planned */
+  qty?: number | null;
+  /** STO level dates (shared by every line of the STO) */
+  createdDate?: string | null; expectedDate?: string | null; apptExpiry?: string | null;
+  /** line level dates */
+  dispatchDate?: string | null; deliveredDate?: string | null; cancelledDate?: string | null;
+  /** corrected quantities: what really left the factory / what Blinkit really received */
+  qtyDispatched?: number | null; qtyReceived?: number | null;
+}
+
+/**
+ * Manual edit of one STO line: quantity, every date, the Blinkit appointment expiry and the dispatched / received quantity
+ * (the "short" figures are always worked out from them). Only what is sent is changed; every change is written to the audit log.
+ * Correcting a dispatched quantity that already left the factory ledger posts the difference as an adjustment, so stock stays true.
+ */
+export async function editBlinkitLine(tx: Tx, actor: string, itemId: string, e: BlinkitLineEdit, now: string = today()) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, i.qty_received, i.product_id, i.dispatch_date::text dd, i.delivered_date::text dl, i.cancelled_date::text cd,
+      s.id sto_id, s.ro_number, s.created_date::text created, s.expected_date::text expected, s.appointment_expiry::text expiry
+    from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  const note = (k: string, from: unknown, to: unknown) => { changes[k] = { from, to }; };
+  for (const [k, v] of Object.entries({ createdDate: e.createdDate, expectedDate: e.expectedDate, apptExpiry: e.apptExpiry, dispatchDate: e.dispatchDate, deliveredDate: e.deliveredDate, cancelledDate: e.cancelledDate }))
+    if (v != null && !isRealDate(v)) throw new Error(`Enter a valid date (${k})`);
+
+  // ---- quantity required
   if (e.qty != null && e.qty !== it.qty_required) {
     if (it.status !== 'planned') throw new Error('The required quantity can only be changed while the line is still planned.');
     if (!Number.isInteger(e.qty) || e.qty <= 0 || e.qty > 10_000_000) throw new Error('Quantity must be a whole number above zero');
     await tx.query(`update blinkit_sto_items set qty_required = $2 where id = $1::uuid`, [itemId, e.qty]);
+    note('qty_required', it.qty_required, e.qty);
   }
-  if (e.expectedDate !== undefined && e.expectedDate !== it.expected) {
-    await tx.query(`update blinkit_stos set expected_date = $2::date where id = $1::uuid`, [it.sto_id, e.expectedDate]);
-    await audit(tx, actor, 'update', 'blinkit_stos', it.sto_id, { sto: it.ro_number, expected_date: it.expected }, { sto: it.ro_number, expected_date: e.expectedDate });
+
+  // ---- dispatched / received quantity (the short figures follow)
+  const dispatchedStates = ['dispatched', 'delivered', 'expired'];
+  let nd: number = it.qty_dispatched; let nr: number = it.qty_received;
+  if (e.qtyDispatched != null && e.qtyDispatched !== it.qty_dispatched) {
+    if (!dispatchedStates.includes(it.status)) throw new Error('The dispatched quantity can only be corrected once the line is dispatched.');
+    if (!Number.isInteger(e.qtyDispatched) || e.qtyDispatched < 0 || e.qtyDispatched > it.qty_required) throw new Error(`Dispatched quantity must be between 0 and ${it.qty_required}`);
+    nd = e.qtyDispatched;
+  }
+  if (e.qtyReceived != null && e.qtyReceived !== it.qty_received) {
+    if (it.status !== 'delivered') throw new Error('The received quantity can only be corrected once the line is delivered.');
+    if (!Number.isInteger(e.qtyReceived) || e.qtyReceived < 0) throw new Error('Received quantity must be a whole number');
+    nr = e.qtyReceived;
+  }
+  if (it.status === 'delivered' && nr > nd) throw new Error(`Received quantity (${nr}) cannot be more than dispatched (${nd})`);
+  if (nd !== it.qty_dispatched) {
+    // Stock only moves if this line's dispatch went through the ledger: a stock-out entry exists, or it was dispatched here by hand
+    // (a hand dispatch of 0 posts nothing yet). Lines that came from imported history without a ledger entry are left alone.
+    const [led] = await tx.query<{ n: number }>(`select (select count(*) from inventory_transactions where ref_type = 'blinkit_item' and ref_id = $1::text and txn_type = 'dispatch_out')::int
+      + (select count(*) from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and to_status = 'dispatched' and source = 'manual')::int n`, [itemId]);
+    if (led.n > 0 && it.product_id) {
+      const wh = await factoryId(tx);
+      const back = it.qty_dispatched - nd; // positive: stock returns to the factory, negative: more leaves
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: back, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
+        remarks: `Blinkit STO ${it.ro_number}: dispatched quantity corrected ${it.qty_dispatched} → ${nd}`, idem: `bl-qtyfix:${itemId}:${crypto.randomUUID()}`, actor });
+    }
+    await tx.query(`update blinkit_sto_items set qty_dispatched = $2, short_dispatch = $3 where id = $1::uuid`, [itemId, nd, it.qty_required - nd]);
+    note('qty_dispatched', it.qty_dispatched, nd);
+  }
+  if (it.status === 'delivered' && (nr !== it.qty_received || nd !== it.qty_dispatched)) {
+    await tx.query(`update blinkit_sto_items set qty_received = $2, short_receipt = $3 where id = $1::uuid`, [itemId, nr, nd - nr]);
+    if (nr !== it.qty_received) note('qty_received', it.qty_received, nr);
+  }
+
+  // ---- line dates
+  const dd = e.dispatchDate !== undefined ? e.dispatchDate : it.dd;
+  const dl = e.deliveredDate !== undefined ? e.deliveredDate : it.dl;
+  if (e.dispatchDate !== undefined && e.dispatchDate !== it.dd) {
+    if (!dispatchedStates.includes(it.status)) throw new Error('A dispatch date only exists once the line is dispatched');
+    if (!e.dispatchDate) throw new Error('A dispatched line needs a dispatch date');
+    notFuture(e.dispatchDate, now, 'The dispatch date');
+    notBefore(dl, e.dispatchDate, 'The delivery date', 'the dispatch date');
+    await tx.query(`update blinkit_sto_items set dispatch_date = $2::date where id = $1::uuid`, [itemId, e.dispatchDate]); note('dispatch_date', it.dd, e.dispatchDate);
+  }
+  if (e.deliveredDate !== undefined && e.deliveredDate !== it.dl) {
+    if (it.status !== 'delivered') throw new Error('A delivery date only exists once the line is delivered');
+    if (!e.deliveredDate) throw new Error('A delivered line needs a delivery date');
+    notFuture(e.deliveredDate, now, 'The delivery date');
+    notBefore(e.deliveredDate, dd, 'The delivery date', 'the dispatch date');
+    await tx.query(`update blinkit_sto_items set delivered_date = $2::date where id = $1::uuid`, [itemId, e.deliveredDate]); note('delivered_date', it.dl, e.deliveredDate);
+  }
+  if (e.cancelledDate !== undefined && e.cancelledDate !== it.cd) {
+    if (it.status !== 'cancelled') throw new Error('A cancellation date only exists once the line is cancelled');
+    if (!e.cancelledDate) throw new Error('A cancelled line needs a cancellation date');
+    notFuture(e.cancelledDate, now, 'The cancellation date');
+    await tx.query(`update blinkit_sto_items set cancelled_date = $2::date where id = $1::uuid`, [itemId, e.cancelledDate]); note('cancelled_date', it.cd, e.cancelledDate);
+  }
+  if (Object.keys(changes).length) await audit(tx, actor, 'update', 'blinkit_sto_items', itemId, { sto: it.ro_number, ...Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v.from])) }, { sto: it.ro_number, ...Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v.to])) });
+
+  // ---- STO level dates (apply to every line of the STO)
+  const sto: Record<string, { col: string; from: string | null; to: string | null | undefined; required?: boolean }> = {
+    created_date: { col: 'created_date', from: it.created, to: e.createdDate, required: true },
+    expected_date: { col: 'expected_date', from: it.expected, to: e.expectedDate },
+    appointment_expiry: { col: 'appointment_expiry', from: it.expiry, to: e.apptExpiry },
+  };
+  for (const [name, f] of Object.entries(sto)) {
+    if (f.to === undefined || f.to === f.from) continue;
+    if (f.required && !f.to) throw new Error('The STO date cannot be empty');
+    if (name === 'created_date') notFuture(f.to, now, 'The STO date');
+    await tx.query(`update blinkit_stos set ${f.col} = $2::date where id = $1::uuid`, [it.sto_id, f.to]);
+    await audit(tx, actor, 'update', 'blinkit_stos', it.sto_id, { sto: it.ro_number, [name]: f.from }, { sto: it.ro_number, [name]: f.to });
   }
 }
 
 // ---------------------------------------------------------------- new STO entered by hand
 
-export interface NewSto { ro: string; warehouseId: string; createdDate: string; expectedDate?: string | null; priority?: string | null; items: { sku: string; qty: number }[] }
+export interface NewSto { ro: string; warehouseId: string; createdDate: string; expectedDate?: string | null; /** Blinkit appointment expiry, typed by hand */ apptExpiry?: string | null; priority?: string | null; items: { sku: string; qty: number }[] }
 
 /** Creates an STO with PLANNED lines (what Blinkit asked for). Dispatching is done afterwards, line by line, as for any other STO. */
 export async function createSto(tx: Tx, actor: string, o: NewSto) {
   const ro = o.ro.trim(); if (!ro) throw new Error('Enter the STO number');
+  for (const [v, l] of [[o.createdDate, 'STO date'], [o.expectedDate, 'Expected date'], [o.apptExpiry, 'Appointment expiry']] as const) if (v && !isRealDate(v)) throw new Error(`${l}: enter a valid date`);
   if ((await tx.query(`select 1 from blinkit_stos where ro_number = $1`, [ro])).length) throw new Error(`STO ${ro} already exists`);
   const [wh] = await tx.query<{ id: string; name: string }>(`select id, name from warehouses where id = $1::uuid and kind = 'blinkit_wh'`, [o.warehouseId]);
   if (!wh) throw new Error('Choose the Blinkit warehouse');
@@ -178,8 +282,8 @@ export async function createSto(tx: Tx, actor: string, o: NewSto) {
   }
   if (unknown.length) throw new Error(`Not in the SKU Master: ${unknown.join(', ')}`);
   if (!merged.size) throw new Error('Add at least one SKU with a quantity');
-  const [sto] = await tx.query<{ id: string }>(`insert into blinkit_stos (ro_number, warehouse_id, created_date, expected_date, priority) values ($1,$2::uuid,$3::date,$4::date,$5) returning id`,
-    [ro, wh.id, o.createdDate, o.expectedDate ?? null, o.priority?.trim() || null]);
+  const [sto] = await tx.query<{ id: string }>(`insert into blinkit_stos (ro_number, warehouse_id, created_date, expected_date, appointment_expiry, priority) values ($1,$2::uuid,$3::date,$4::date,$5::date,$6) returning id`,
+    [ro, wh.id, o.createdDate, o.expectedDate ?? null, o.apptExpiry ?? null, o.priority?.trim() || null]);
   const ids = [...merged.keys()];
   const prod = await tx.query<any>(`select p.id, p.display_sku, p.name, p.hsn_code, p.landing_rate::float landing, p.mrp::float mrp,
       (select value from sku_identifiers where product_id = p.id and kind = 'upc' order by created_at limit 1) upc,
@@ -190,7 +294,7 @@ export async function createSto(tx: Tx, actor: string, o: NewSto) {
       values ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,'planned') returning id`, [sto.id, p.id, p.display_sku, p.upc, p.item_code, p.hsn_code, p.name, p.landing, p.mrp, merged.get(p.id)]);
     await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,null,'planned',$2::uuid,'manual')`, [row.id, actor]);
   }
-  await audit(tx, actor, 'create', 'blinkit_stos', sto.id, null, { sto: ro, warehouse: wh.name, lines: prod.length, units: [...merged.values()].reduce((a, b) => a + b, 0), created: o.createdDate, expected: o.expectedDate ?? null });
+  await audit(tx, actor, 'create', 'blinkit_stos', sto.id, null, { sto: ro, warehouse: wh.name, lines: prod.length, units: [...merged.values()].reduce((a, b) => a + b, 0), created: o.createdDate, expected: o.expectedDate ?? null, appointment_expiry: o.apptExpiry ?? null });
   return { id: sto.id, lines: prod.length };
 }
 

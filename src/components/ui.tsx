@@ -1,6 +1,15 @@
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/cn';
+
+/**
+ * A link to a file download (/api/export/…). It is a plain anchor on purpose: next/link would try a client-side page
+ * navigation to a route handler that returns a spreadsheet. A separate component also keeps these links out of the
+ * "use <Link> for pages" lint rule, which cannot tell a download from a page.
+ */
+export function DownloadLink(props: ComponentProps<'a'>) {
+  return <a {...props} />;
+}
 
 export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
   return (

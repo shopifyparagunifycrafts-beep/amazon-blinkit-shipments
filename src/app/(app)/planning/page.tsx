@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { computePlan, listDecisionRows, listRuns } from '@/lib/services/planning';
-import { Badge, Card, Notice, PRIORITY_TONE, PageHeader, Stat, Tabs, btnCls } from '@/components/ui';
+import { Card, Notice, PageHeader, Stat, Tabs, btnCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { LiveTable, type LiveRow } from './live-table';
 import { DecisionTable } from './decision-table';
@@ -44,7 +44,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
     <>
       <PageHeader title="Main Purchase Planning" sub={tab === 'live' ? `Live calculation as of ${t}` : run ? `Frozen run of ${new Date(run.created_at).toLocaleString('en-IN')}` : 'No frozen run yet'}
         actions={<>
-          <a className={btnCls()} href={`/api/export/${tab === 'live' ? 'planning-live' : 'planning-decisions'}${tab === 'decisions' && data.runId ? `?run=${data.runId}` : ''}`}>Export Excel</a>
+          <DownloadLink className={btnCls()} href={`/api/export/${tab === 'live' ? 'planning-live' : 'planning-decisions'}${tab === 'decisions' && data.runId ? `?run=${data.runId}` : ''}`}>Export Excel</DownloadLink>
           {canWrite && <FreezeButton />}
         </>} />
       <Tabs active={tab} tabs={[{ id: 'live', label: 'Live recommendation', href: '/planning' }, { id: 'decisions', label: 'Decisions', href: '/planning?tab=decisions', count: data.runs.length ? undefined : 0 }]} />

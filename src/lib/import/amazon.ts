@@ -1,6 +1,6 @@
 import type * as XLSX from 'xlsx';
 import { amazonLineStatus, cleanText, normId, normSku, toDate, toInt, toNum, type LineStatus } from '../engine/normalize';
-import { blank, findSheet, mapByHeader, rowHash, sheetRows, toRaw, type ColumnMapping, type Issue, type RawRecord, type Row } from './common';
+import { blank, findSheet, rowHash, sheetRows, toRaw, type ColumnMapping, type Issue, type RawRecord, type Row } from './common';
 
 export interface AmazonProductDraft { sku: string; displaySku: string; asin: string | null; hsn: string | null; gstPercent: number | null; boxQty: number | null; amazonPrice: number | null; declaredValue: number | null }
 export interface AmazonShipmentItemDraft { sku: string; qty: number; boxQty: number | null; status: LineStatus; dispatchDate: string | null; deliveredDate: string | null; conflict?: string; hash: string; row: number }

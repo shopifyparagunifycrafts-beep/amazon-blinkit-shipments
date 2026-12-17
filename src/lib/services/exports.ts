@@ -108,10 +108,12 @@ export const EXPORTS: Record<string, ExportDef> = {
       return [{
         name: 'STO',
         columns: [{ header: 'Expected date', key: 'ex', width: 13 }, { header: 'Created date', key: 'cr', width: 13 }, { header: 'Warehouse', key: 'wh', width: 22 }, { header: 'SKU', key: 'sku', width: 24 }, { header: 'STO number', key: 'ro', width: 18 }, { header: 'Item code', key: 'ic' }, { header: 'HSN', key: 'hsn' },
-          { header: 'UPC', key: 'upc', width: 16 }, { header: 'Description', key: 'desc', width: 36 }, { header: 'Qty required', key: 'req' }, { header: 'Dispatched', key: 'dis' }, { header: 'Received', key: 'rec' }, { header: 'Short', key: 'short' },
-          { header: 'Landing rate', key: 'lr' }, { header: 'Status', key: 'st' }, { header: 'Status blank in source', key: 'bl' }, { header: 'Priority', key: 'pr' }, { header: 'Appointment expiry', key: 'ap', width: 16 }],
+          { header: 'UPC', key: 'upc', width: 16 }, { header: 'Description', key: 'desc', width: 36 }, { header: 'Qty required', key: 'req' }, { header: 'Dispatched', key: 'dis' }, { header: 'Received', key: 'rec' }, { header: 'Short (dispatch)', key: 'short' }, { header: 'Short (delivery)', key: 'shortr' },
+          { header: 'Landing rate', key: 'lr' }, { header: 'Status', key: 'st' }, { header: 'Status blank in source', key: 'bl' }, { header: 'Priority', key: 'pr' }, { header: 'Appointment expiry', key: 'ap', width: 16 },
+          { header: 'Dispatched on', key: 'dd', width: 14 }, { header: 'Delivered on', key: 'dl', width: 14 }, { header: 'Cancelled on', key: 'cd', width: 14 }],
         rows: rows.map((r: any) => ({ ex: d(r.expected_date), cr: d(r.created_date), wh: r.warehouse ?? '', sku: r.sku, ro: r.ro_number, ic: r.item_code ?? '', hsn: r.hsn_code ?? '', upc: r.upc ?? '', desc: r.description ?? '', req: r.qty_required, dis: r.qty_dispatched, rec: r.qty_received,
-          short: r.short_dispatch, lr: r.landing_rate ?? '', st: r.status, bl: r.status_blank ? 'Yes' : '', pr: r.priority ?? '', ap: d(r.appointment_expiry) })),
+          short: r.short_dispatch, shortr: r.short_receipt, lr: r.landing_rate ?? '', st: r.status, bl: r.status_blank ? 'Yes' : '', pr: r.priority ?? '', ap: d(r.appointment_expiry),
+          dd: d(r.dispatch_date), dl: d(r.delivered_date), cd: d(r.cancelled_date) })),
       }];
     },
   },

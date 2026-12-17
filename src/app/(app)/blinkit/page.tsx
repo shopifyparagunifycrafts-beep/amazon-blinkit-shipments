@@ -4,7 +4,7 @@ import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
 import { BLINKIT_STATUSES, blinkitAlerts, blinkitCounts, blinkitFacets, blinkitWarehouses, lineFiltersFromParams, listStoLines, stoSummary, stosWithDispatches, warehouseFlows } from '@/lib/services/blinkit';
-import { Badge, Card, Notice, PageHeader, Pager, SimpleTable, Stat, StatusBadge, Tabs, btnCls, inputCls } from '@/components/ui';
+import { Badge, Notice, PageHeader, Pager, SimpleTable, Stat, StatusBadge, Tabs, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { ALERT_LABEL } from '@/lib/alert-labels';
 import { LineActions } from './line-actions';
@@ -49,7 +49,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PageHeader title="Blinkit Management" sub={`Stock transfer orders (STO) to Blinkit warehouses · ${fmt(c.stos)} STOs · ${fmt(c.lines)} lines`}
-        actions={<a className={btnCls()} href={`/api/export/blinkit-sto${tab === 'sto' ? '?' + new URLSearchParams(Object.entries(FILTER_PARAMS).filter(([, v]) => v) as [string, string][]).toString() : ''}`}>Export Excel{tab === 'sto' && (filters.q || advancedOn || filters.status || filters.warehouseId || filters.priority || filters.from || filters.to) ? ' (filtered)' : ''}</a>} />
+        actions={<DownloadLink className={btnCls()} href={`/api/export/blinkit-sto${tab === 'sto' ? '?' + new URLSearchParams(Object.entries(FILTER_PARAMS).filter(([, v]) => v) as [string, string][]).toString() : ''}`}>Export Excel{tab === 'sto' && (filters.q || advancedOn || filters.status || filters.warehouseId || filters.priority || filters.from || filters.to) ? ' (filtered)' : ''}</DownloadLink>} />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Required / planned" value={fmt(c.planned)} href={qs({ tab: 'sto', status: 'planned', page: undefined })} sub={c.blank ? `${c.blank} with blank status` : undefined} />
         <Stat label="Dispatched" value={fmt(c.dispatched)} href={qs({ tab: 'sto', status: 'dispatched', page: undefined })} />
@@ -84,7 +84,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
                 <label className="text-xs text-muted">Dispatched to<input type="date" name="dispTo" defaultValue={filters.dispTo} className={`${inputCls} mt-1 block`} /></label>
                 <label className="text-xs text-muted">Qty at least<input name="qmin" inputMode="numeric" defaultValue={filters.qtyMin} className={`${inputCls} mt-1 block w-24`} /></label>
                 <label className="text-xs text-muted">Qty at most<input name="qmax" inputMode="numeric" defaultValue={filters.qtyMax} className={`${inputCls} mt-1 block w-24`} /></label>
-                <label className="flex items-center gap-1 text-xs text-muted"><input type="checkbox" name="short" value="1" defaultChecked={filters.shortOnly} />Short-dispatched only</label>
+                <label className="flex items-center gap-1 text-xs text-muted"><input type="checkbox" name="short" value="1" defaultChecked={filters.shortOnly} />Short only (dispatch or delivery)</label>
               </div>
               <p className="mt-2 text-xs text-muted">The Export Excel button above downloads exactly the lines these filters show (not just this page).</p>
             </details>)}
@@ -99,17 +99,20 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
 
       {tab === 'sto' && d.stos && (
         <div className="rounded-lg border border-border bg-panel">
-          <SimpleTable head={[{ label: 'Created' }, { label: 'Expected' }, { label: 'Warehouse' }, { label: 'SKU' }, { label: 'STO no.' }, { label: 'Item code' }, { label: 'Qty', num: true }, { label: 'Dispatched', num: true }, { label: 'Received', num: true }, { label: 'Short', num: true }, { label: 'Landing rate', num: true }, { label: 'Status' }, { label: 'Priority' }, { label: 'Appt. expiry' }, ...(canWrite ? [{ label: '' }] : [])]}
+          <SimpleTable head={[{ label: 'Created' }, { label: 'Expected' }, { label: 'Warehouse' }, { label: 'SKU' }, { label: 'STO no.' }, { label: 'Item code' }, { label: 'Qty', num: true }, { label: 'Dispatched', num: true }, { label: 'Received', num: true }, { label: 'Short (dispatch)', num: true }, { label: 'Short (delivery)', num: true }, { label: 'Landing rate', num: true }, { label: 'Status' }, { label: 'Priority' }, { label: 'Appt. expiry' }, { label: 'Dispatched on' }, { label: 'Delivered on' }, ...(canWrite ? [{ label: '' }] : [])]}
             empty={d.stos.rows.length ? undefined : 'No STO lines match these filters.'}>
             {d.stos.rows.map((r: any) => (
               <tr key={r.id}>
                 <td className="whitespace-nowrap">{r.created_date ? String(r.created_date).slice(0, 10) : ''}</td><td className="whitespace-nowrap">{r.expected_date ? String(r.expected_date).slice(0, 10) : ''}</td>
                 <td className="whitespace-nowrap">{r.warehouse ?? '—'}</td><td className="font-medium">{r.sku}</td><td className="whitespace-nowrap">{r.ro_number}</td><td>{r.item_code ?? ''}</td>
                 <td className="num">{fmt(r.qty_required)}</td><td className="num">{fmt(r.qty_dispatched)}</td><td className="num">{fmt(r.qty_received)}</td><td className="num">{r.short_dispatch ? <span className="text-amber-700">{fmt(r.short_dispatch)}</span> : '—'}</td>
+                <td className="num">{r.short_receipt ? <span className="text-amber-700">{fmt(r.short_receipt)}</span> : '—'}</td>
                 <td className="num">{r.landing_rate == null ? '—' : fmt(r.landing_rate, 2)}</td>
                 <td className="whitespace-nowrap" title={r.conflict_note ?? ''}><StatusBadge s={r.status} />{r.status_blank && <span className="ml-1" title="Status was blank in the workbook"><Badge tone="gray">blank</Badge></span>}</td>
                 <td>{r.priority ?? ''}</td><td className="whitespace-nowrap">{r.appointment_expiry ? String(r.appointment_expiry).slice(0, 10) : ''}</td>
-                {canWrite && <td><LineActions id={r.id} status={r.status} required={r.qty_required} dispatched={r.qty_dispatched} expected={r.expected_date ? String(r.expected_date).slice(0, 10) : null} /></td>}
+                <td className="whitespace-nowrap">{r.dispatch_date ?? ''}</td><td className="whitespace-nowrap">{r.delivered_date ?? ''}</td>
+                {canWrite && <td><LineActions line={{ id: r.id, status: r.status, required: r.qty_required, dispatched: r.qty_dispatched, received: r.qty_received, created: r.created_date, expected: r.expected_date, expiry: r.appointment_expiry,
+                  dispatchDate: r.dispatch_date, deliveredDate: r.delivered_date, cancelledDate: r.cancelled_date }} /></td>}
               </tr>
             ))}
           </SimpleTable>
