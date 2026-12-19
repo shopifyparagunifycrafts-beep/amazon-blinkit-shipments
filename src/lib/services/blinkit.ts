@@ -125,7 +125,9 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
     const q = o.qty ?? it.qty_required;
     if (!Number.isInteger(q) || q < 0 || q > it.qty_required) throw new Error(`Dispatch quantity must be between 0 and ${it.qty_required}`);
     if (!it.product_id) throw new Error('This line has no SKU mapping yet — resolve it in the mapping queue first');
-    if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id, actor });
+    // A line sent back to the STO ("return") can be dispatched again: each dispatch gets its own ledger key, otherwise the repeat would be ignored as a duplicate and stock would not move.
+    const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status = 'dispatched' and to_status = 'planned'`, [itemId]);
+    if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
     await tx.query(`update blinkit_sto_items set status='dispatched', qty_dispatched=$2, short_dispatch=$3, status_blank=false, dispatch_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_required - q, on]);
   } else if (to === 'delivered') {
     notFuture(on, now, 'The delivery date');
@@ -140,6 +142,55 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
     await tx.query(`update blinkit_sto_items set status='cancelled', cancel_reason=$2, cancelled_date=$3::date, status_blank=false where id=$1::uuid`, [itemId, o.reason ?? null, on]);
   } else await tx.query(`update blinkit_sto_items set status=$2::line_status, conflict_note=null where id=$1::uuid`, [itemId, to]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
+}
+
+// ---------------------------------------------------------------- send a line (or a whole STO) one step back
+
+export type ReturnTarget = 'planned' | 'dispatched';
+const RETURN_FROM: Record<ReturnTarget, string[]> = { planned: ['dispatched'], dispatched: ['delivered', 'expired'] };
+
+/**
+ * Sends one line one step back:
+ *  - "Return to STO"      (target planned):    dispatched → required / planned. The dispatched quantity, short and dispatch date are cleared, and any stock that really left the
+ *                                              factory ledger for this line is put back (an adjustment entry — the ledger is never edited).
+ *  - "Return to dispatch" (target dispatched): delivered or appointment-expired → dispatched. The received quantity, short on delivery and delivery date are cleared.
+ * Imported history that never went through the ledger moves no stock. Every move is written to the status history and the audit log.
+ */
+export async function returnBlinkitLine(tx: Tx, actor: string, itemId: string, to: ReturnTarget, now: string = today()) {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_dispatched, i.product_id, s.ro_number ro, coalesce(p.display_sku, i.line_key) sku
+      from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join products p on p.id = i.product_id where i.id = $1::uuid for update of i`, [itemId]);
+  if (!it) throw new Error('Line not found');
+  if (!RETURN_FROM[to].includes(it.status)) throw new Error(`${it.sku} is ${it.status.replace('_', ' ')} — only a ${RETURN_FROM[to].join(' / ')} line can be returned to ${to === 'planned' ? 'the STO (required)' : 'dispatched'}.`);
+  let stockBack = 0;
+  if (to === 'planned') {
+    // put back exactly what this line took out of the factory ledger (0 when it never went through the ledger)
+    const [led] = await tx.query<{ net: number }>(`select coalesce(sum(qty_delta), 0)::int net from inventory_transactions where ref_type = 'blinkit_item' and ref_id = $1::text`, [itemId]);
+    if (led.net < 0 && it.product_id) {
+      stockBack = -led.net;
+      await postTxn(tx, { productId: it.product_id, warehouseId: await factoryId(tx), type: 'adjustment', qty: stockBack, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
+        remarks: `Blinkit STO ${it.ro} ${it.sku}: returned to STO (required) — stock put back`, idem: `bl-return:${itemId}:${crypto.randomUUID()}`, actor });
+    }
+    await tx.query(`update blinkit_sto_items set status = 'planned', qty_dispatched = 0, short_dispatch = 0, dispatch_date = null, status_blank = false, conflict_note = null where id = $1::uuid`, [itemId]);
+  } else {
+    await tx.query(`update blinkit_sto_items set status = 'dispatched', qty_received = 0, short_receipt = 0, delivered_date = null, conflict_note = null where id = $1::uuid`, [itemId]);
+  }
+  await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
+  return { sku: it.sku as string, ro: it.ro as string, from: it.status as string, stockBack };
+}
+
+/** "Return to dispatch" / "Return to STO" for a whole STO: every line that is in a state that can go back moves; the others are left exactly as they are. */
+export async function returnBlinkitSto(tx: Tx, actor: string, ro: string, to: ReturnTarget, now: string = today()) {
+  const [sto] = await tx.query<{ id: string }>(`select id from blinkit_stos where ro_number = $1`, [ro.trim()]);
+  if (!sto) throw new Error(`STO ${ro.trim()} not found`);
+  const lines = await tx.query<{ id: string; status: string }>(`select id, status::text from blinkit_sto_items where sto_id = $1::uuid order by id`, [sto.id]);
+  const eligible = lines.filter(l => RETURN_FROM[to].includes(l.status));
+  if (!eligible.length) {
+    const have = [...new Set(lines.map(l => l.status.replace('_', ' ')))].join(', ') || 'no lines';
+    throw new Error(`STO ${ro.trim()} has no ${RETURN_FROM[to].join(' / ')} lines to return (its lines are: ${have}).`);
+  }
+  let stockBack = 0;
+  for (const l of eligible) stockBack += (await returnBlinkitLine(tx, actor, l.id, to, now)).stockBack;
+  return { ro: ro.trim(), moved: eligible.length, untouched: lines.length - eligible.length, stockBack };
 }
 
 export async function blinkitWarehouses(tx: Tx) {

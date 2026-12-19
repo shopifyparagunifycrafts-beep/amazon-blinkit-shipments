@@ -4,7 +4,7 @@ import { getDb, readTx } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { readDate } from '@/lib/dates';
 import { removeDimension, saveDimension, skuCodes } from '@/lib/services/blinkit-dims';
-import { addBlinkitWarehouses, addStoLine, createSto, deleteStoLine, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
+import { addBlinkitWarehouses, addStoLine, createSto, deleteStoLine, returnBlinkitLine, returnBlinkitSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A whole-number field from a form: empty / missing → null (not sent), anything else must be a number. */
@@ -74,6 +74,26 @@ export async function removeDimensionAction(productId: string) {
     const sku = await getDb().tx(u.id, tx => removeDimension(tx, productId));
     for (const p of ['/blinkit', '/sku-master']) revalidatePath(p);
     return { sku };
+  });
+}
+/** Send one line one step back: dispatched → planned ("Return to STO"), delivered / expired → dispatched ("Return to dispatch"). */
+export async function returnLineAction(itemId: string, to: 'planned' | 'dispatched') {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (!uuid.test(itemId) || (to !== 'planned' && to !== 'dispatched')) throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, tx => returnBlinkitLine(tx, u.id, itemId, to));
+    for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+    return r;
+  });
+}
+/** The same for every line of one STO number. */
+export async function returnStoAction(ro: string, to: 'planned' | 'dispatched') {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (to !== 'planned' && to !== 'dispatched') throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, tx => returnBlinkitSto(tx, u.id, String(ro ?? '').slice(0, 60), to));
+    for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+    return r;
   });
 }
 /** Add one SKU (as a planned line) to an STO that already exists. */

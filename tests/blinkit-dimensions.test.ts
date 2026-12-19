@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { factoryId } from '@/lib/services/inventory';
 import { makeTestDb } from './helpers';
 import type { Db } from '@/lib/db/types';
 import { boxesFor, checkDimensions, dmPerUnit, vmPerUnit } from '@/lib/engine/dimensions';
 import { listDimensions, removeDimension, saveDimension } from '@/lib/services/blinkit-dims';
-import { addStoLine, createSto, deleteStoLine, stoSummary, stosWithDispatches } from '@/lib/services/blinkit';
+import { addStoLine, createSto, deleteStoLine, returnBlinkitLine, returnBlinkitSto, setBlinkitLineStatus, stoSummary, stosWithDispatches } from '@/lib/services/blinkit';
 
 const ACTOR = '66666666-6666-6666-6666-666666666666';
 
@@ -153,5 +154,62 @@ describe('add a SKU to an existing STO, delete a line that has not gone out', ()
     expect(await db.tx(ACTOR, tx => deleteStoLine(tx, ACTOR, a.id))).toMatchObject({ sku: 'L-A', stoDeleted: true });
     expect((await db.query(`select 1 from blinkit_stos where ro_number = 'RO-L'`)).length).toBe(0);
     expect((await db.query(`select 1 from audit_logs where entity = 'blinkit_stos' and action = 'delete'`)).length).toBe(1);
+  });
+});
+
+describe('return a line / STO one step back', () => {
+  let db: Db; let wh: string; let pa: string; let pb: string; let factory: string;
+  const onHand = async (p: string) => Number((await db.query<{ n: number }>(`select coalesce(sum(qty_on_hand),0)::int n from inventory_balances where product_id = $1::uuid`, [p]))[0].n);
+  const lines = (ro: string) => db.query<any>(`select p.sku, i.status, i.qty_required, i.qty_dispatched, i.short_dispatch, i.qty_received, i.short_receipt, i.dispatch_date::text dd, i.delivered_date::text vd
+    from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id join products p on p.id = i.product_id where s.ro_number = $1 order by p.sku`, [ro]);
+  beforeAll(async () => {
+    db = (await makeTestDb()).db;
+    await db.query(`insert into profiles (id, email, role) values ($1::uuid, 'r@y.z', 'super_admin')`, [ACTOR]);
+    wh = (await db.query<{ id: string }>(`insert into warehouses (code, name, kind) values ('K8','Kolkata K8','blinkit_wh') returning id`))[0].id;
+    factory = await db.tx(ACTOR, tx => factoryId(tx));
+    for (const s of ['R-A', 'R-B']) await db.query(`insert into products (sku, display_sku, name, box_qty, sold_on_blinkit) values ($1,$1,$1,10,true)`, [s]);
+    pa = (await db.query<{ id: string }>(`select id from products where sku = 'R-A'`))[0].id; pb = (await db.query<{ id: string }>(`select id from products where sku = 'R-B'`))[0].id;
+    for (const p of [pa, pb]) await postTxn(db, p, factory);
+    await db.tx(ACTOR, tx => createSto(tx, ACTOR, { ro: 'RO-R', warehouseId: wh, createdDate: '2026-12-01', items: [{ sku: 'R-A', qty: 50 }, { sku: 'R-B', qty: 40 }] }));
+  }, 60000);
+  async function postTxn(d: Db, p: string, f: string) { await d.query(`select post_inventory_txn($1::uuid,$2::uuid,'adjustment'::txn_type,100,0,now(),null,null,'opening',null,$3::uuid,false)`, [p, f, ACTOR]); }
+
+  it('Return to STO: dispatched → required, stock back to exactly what it was', async () => {
+    const ids = await db.query<{ id: string; sku: string }>(`select i.id, p.sku from blinkit_sto_items i join products p on p.id = i.product_id order by p.sku`);
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, ids[0].id, 'dispatched', { qty: 45, date: '2026-12-03', today: '2026-12-05' }));
+    expect(await onHand(pa)).toBe(55);
+    expect((await lines('RO-R'))[0]).toMatchObject({ status: 'dispatched', qty_dispatched: 45, short_dispatch: 5 });
+    const r = await db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, ids[0].id, 'planned', '2026-12-05'));
+    expect(r).toMatchObject({ sku: 'R-A', from: 'dispatched', stockBack: 45 });
+    expect(await onHand(pa)).toBe(100);
+    expect((await lines('RO-R'))[0]).toMatchObject({ status: 'planned', qty_required: 50, qty_dispatched: 0, short_dispatch: 0, dd: null });
+    await expect(db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, ids[0].id, 'planned'))).rejects.toThrow(/only a dispatched line/);   // already back: no double stock
+    expect(await onHand(pa)).toBe(100);
+    // it can be dispatched again, and the stock moves again
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, ids[0].id, 'dispatched', { qty: 50, date: '2026-12-04', today: '2026-12-05' }));
+    expect(await onHand(pa)).toBe(50);
+  });
+
+  it('Return to dispatch: delivered / expired → dispatched, stock untouched', async () => {
+    const [a] = await db.query<{ id: string }>(`select i.id from blinkit_sto_items i join products p on p.id = i.product_id where p.sku = 'R-A'`);
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, a.id, 'delivered', { qty: 48, date: '2026-12-05', today: '2026-12-05' }));
+    expect((await lines('RO-R'))[0]).toMatchObject({ status: 'delivered', qty_received: 48, short_receipt: 2 });
+    await db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, a.id, 'dispatched', '2026-12-05'));
+    expect((await lines('RO-R'))[0]).toMatchObject({ status: 'dispatched', qty_dispatched: 50, qty_received: 0, short_receipt: 0, vd: null });
+    expect(await onHand(pa)).toBe(50);
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, a.id, 'expired', { today: '2026-12-05' }));
+    await db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, a.id, 'dispatched', '2026-12-05'));
+    expect((await lines('RO-R'))[0].status).toBe('dispatched');
+  });
+
+  it('a whole STO: only lines in the right state move, the rest stay', async () => {
+    await expect(db.tx(ACTOR, tx => returnBlinkitSto(tx, ACTOR, 'RO-R', 'dispatched'))).rejects.toThrow(/no delivered \/ expired lines/);   // A dispatched, B planned
+    const r = await db.tx(ACTOR, tx => returnBlinkitSto(tx, ACTOR, ' RO-R ', 'planned', '2026-12-05'));
+    expect(r).toEqual({ ro: 'RO-R', moved: 1, untouched: 1, stockBack: 50 });
+    expect((await lines('RO-R')).map(l => [l.sku, l.status])).toEqual([['R-A', 'planned'], ['R-B', 'planned']]);
+    expect(await onHand(pa)).toBe(100);
+    await expect(db.tx(ACTOR, tx => returnBlinkitSto(tx, ACTOR, 'NOPE', 'planned'))).rejects.toThrow(/not found/);
+    const hist = await db.query<any>(`select from_status, to_status from shipment_status_history where entity_type = 'blinkit_item' and source = 'manual' and to_status = 'planned' and from_status = 'dispatched'`);
+    expect(hist.length).toBeGreaterThanOrEqual(2);
   });
 });

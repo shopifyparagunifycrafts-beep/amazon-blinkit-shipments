@@ -14,6 +14,7 @@ import { AlertsTable, FlowsTable } from './tables';
 import { NewSto } from './new-sto';
 import { StoSummary } from './summary';
 import { Dimensions } from './dimensions';
+import { ReturnSto } from './return-sto';
 
 const one = (v: string | string[] | undefined) => { const x = Array.isArray(v) ? v[0] : v; return x && x.trim() ? x.trim() : undefined; };
 const STATUSES = BLINKIT_STATUSES;
@@ -100,7 +101,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         </form>
       )}
 
-      {tab === 'sto' && canWrite && <NewSto warehouses={d.whs} priorities={d.facets.priorities} />}
+      {tab === 'sto' && canWrite && <><NewSto warehouses={d.whs} priorities={d.facets.priorities} /><ReturnSto /></>}
 
       {tab === 'summary' && <StoSummary key={`${basis}|${sto ?? ''}`} options={d.dispatchable} selected={sto ?? ''} basis={basis} data={d.summary} sizes={d.dims.map(x => ({ sku: x.sku, boxQty: x.boxQty, l: x.l, b: x.b, h: x.h, w: x.w }))} />}
 

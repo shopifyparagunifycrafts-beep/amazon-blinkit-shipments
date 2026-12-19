@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Notice, btnCls, inputCls } from '@/components/ui';
 import { today } from '@/lib/cn';
-import { addStoLineAction, blinkitLineAction, deleteStoLineAction, editBlinkitLineAction, listSkusAction } from './actions';
+import { addStoLineAction, blinkitLineAction, deleteStoLineAction, editBlinkitLineAction, listSkusAction, returnLineAction } from './actions';
 
 export interface LineInfo {
   id: string; ro: string; sku: string; status: string; required: number; dispatched: number; received: number;
@@ -33,6 +33,13 @@ export function LineActions({ line }: { line: LineInfo }) {
     const r = await addStoLineAction(line.ro, addSku, Number(addQty));
     if (r.ok) { setMode(null); setErr(null); router.refresh(); } else setErr(r.error);
   });
+  const back = (to: 'planned' | 'dispatched') => {
+    const msg = to === 'planned'
+      ? `Return ${line.sku} (STO ${line.ro}) to the STO as REQUIRED?\n\nIts dispatched quantity (${dispatched}) and dispatch date are cleared, and the stock that left the factory for it is put back.`
+      : `Return ${line.sku} (STO ${line.ro}) to DISPATCHED?\n\nIts ${status === 'delivered' ? 'received quantity and delivery date are' : 'expired status is'} cleared. Stock is not touched.`;
+    if (!confirm(msg)) return;
+    start(async () => { const r = await returnLineAction(id, to); if (r.ok) { setErr(null); router.refresh(); } else setErr(r.error); });
+  };
   const del = () => {
     if (!confirm(`Delete ${line.sku} (${required} units) from STO ${line.ro}?\n\nThis removes the line completely. It is kept in the audit log. If it is the last line, the whole STO is deleted.`)) return;
     start(async () => { const r = await deleteStoLineAction(id); if (r.ok) { setErr(null); router.refresh(); } else setErr(r.error); });
@@ -145,6 +152,8 @@ export function LineActions({ line }: { line: LineInfo }) {
       {status === 'dispatched' && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => go('expired')} title="Appointment expired before delivery">Expired</button>}
       {['planned', 'dispatched', 'expired', 'needs_review'].includes(status) && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => open('cancel')}>Cancel</button>}
       {status === 'needs_review' && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => go('planned')}>Set planned</button>}
+      {status === 'dispatched' && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => back('planned')} title="Undo the dispatch: back to required / planned, stock put back">Return to STO</button>}
+      {(status === 'delivered' || status === 'expired') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => back('dispatched')} title="Undo: back to dispatched">Return to dispatch</button>}
       {deletable && <button type="button" className={`${btnCls('ghost')} text-red-600 hover:bg-red-50`} disabled={pending} onClick={del} title="Delete this line (only possible before it is dispatched)">Delete</button>}
       {err && <span className="max-w-56 whitespace-normal text-xs text-red-600">{err}</span>}
     </span>
