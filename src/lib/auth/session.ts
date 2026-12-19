@@ -30,17 +30,21 @@ export const getCurrentUser = cache(async (): Promise<AppUser | null> => {
   const au = await getAuthUser();
   if (!au?.email) return null;
   const db = getDb();
-  let rows = await db.query<{ id: string; email: string; full_name: string | null; role: Role; active: boolean }>(
-    `select id, email, full_name, role, active from profiles where id = $1::uuid`, [au.id]);
+  // profile and module grants in ONE round trip (this runs on every page and every action)
+  const load = () => db.query<{ id: string; email: string; full_name: string | null; role: Role; active: boolean; access: { module: Module; w: boolean; ap: boolean }[] | string }>(
+    `select p.id, p.email, p.full_name, p.role, p.active,
+            coalesce((select json_agg(json_build_object('module', a.module::text, 'w', a.can_write, 'ap', a.can_approve)) from user_module_access a where a.user_id = p.id), '[]'::json) access
+       from profiles p where p.id = $1::uuid`, [au.id]);
+  let rows = await load();
   if (!rows.length) {
     // First person ever to sign in becomes Super Admin. Everyone else must be created from the Users page.
     const email = au.email, fullName: string | null = au.user_metadata?.full_name ?? null;
     if (!(await db.tx(au.id, tx => claimFirstSuperAdmin(tx, au.id, email, fullName)))) return null;
-    rows = await db.query(`select id, email, full_name, role, active from profiles where id = $1::uuid`, [au.id]);
+    rows = await load();
   }
   const p = rows[0];
-  const acc = await db.query<{ module: Module; can_write: boolean; can_approve: boolean }>(`select module, can_write, can_approve from user_module_access where user_id = $1::uuid`, [au.id]);
-  return { id: p.id, email: p.email, fullName: p.full_name, role: p.role, active: p.active, access: Object.fromEntries(acc.map(a => [a.module, { write: a.can_write, approve: a.can_approve }])) };
+  const grants: { module: Module; w: boolean; ap: boolean }[] = typeof p.access === 'string' ? JSON.parse(p.access) : p.access;
+  return { id: p.id, email: p.email, fullName: p.full_name, role: p.role, active: p.active, access: Object.fromEntries(grants.map(a => [a.module, { write: a.w, approve: a.ap }])) };
 });
 
 /**

@@ -6,13 +6,16 @@ import { Notice, btnCls, inputCls } from '@/components/ui';
 type Line = { sku: string; qty: string };
 const blank = (n: number): Line[] => Array.from({ length: n }, () => ({ sku: '', qty: '' }));
 const todayIST = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-import { createStoAction } from './actions';
+import { createStoAction, listSkusAction } from './actions';
 import { AddWarehouse } from './add-warehouse';
 
 /** Enter a new STO by hand: the STO number, the Blinkit warehouse, the dates and the SKUs Blinkit asked for. */
-export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: string; name: string }[]; priorities: string[]; skus: string[] }) {
+export function NewSto({ warehouses, priorities }: { warehouses: { id: string; name: string }[]; priorities: string[] }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  // the SKU suggestions are fetched when the box is first opened, not sent with every page view
+  const [skus, setSkus] = useState<string[]>([]);
+  const openBox = () => { setOpen(true); if (!skus.length) listSkusAction().then(r => { if (r.ok) setSkus(r.data); }); };
   const [pending, start] = useTransition();
   const [ro, setRo] = useState(''); const [wh, setWh] = useState(''); const [created, setCreated] = useState(todayIST()); const [expected, setExpected] = useState(''); const [expiry, setExpiry] = useState(''); const [priority, setPriority] = useState('');
   const [lines, setLines] = useState<Line[]>(blank(3));
@@ -33,7 +36,7 @@ export function NewSto({ warehouses, priorities, skus }: { warehouses: { id: str
     if (r.ok) { setMsg({ tone: 'green', text: `STO ${ro} created with ${r.data.lines} SKUs. It shows below as “planned” — dispatch each line when it goes out.` }); setRo(''); setExpected(''); setExpiry(''); setLines(blank(3)); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
   });
   const whNames = warehouses.map(w => w.name);
-  if (!open) return <div className="mb-3 flex flex-wrap items-center gap-3"><button type="button" className={btnCls('primary')} onClick={() => setOpen(true)}>+ New STO</button><AddWarehouse compact existing={whNames} onAdded={a => setJustAdded(a[0])} />{msg && <Notice tone={msg.tone}>{msg.text}</Notice>}</div>;
+  if (!open) return <div className="mb-3 flex flex-wrap items-center gap-3"><button type="button" className={btnCls('primary')} onClick={openBox}>+ New STO</button><AddWarehouse compact existing={whNames} onAdded={a => setJustAdded(a[0])} />{msg && <Notice tone={msg.tone}>{msg.text}</Notice>}</div>;
   return (
     <div className="mb-4 rounded-lg border border-border bg-panel p-3">
       <div className="mb-2 flex items-center justify-between"><div className="text-sm font-semibold">New STO</div><button type="button" className={btnCls('ghost')} onClick={() => setOpen(false)}>Close</button></div>

@@ -1,9 +1,10 @@
 'use server';
 import { revalidatePath } from 'next/cache';
-import { getDb } from '@/lib/db';
+import { getDb, readTx } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { readDate } from '@/lib/dates';
-import { addBlinkitWarehouses, createSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
+import { removeDimension, saveDimension, skuCodes } from '@/lib/services/blinkit-dims';
+import { addBlinkitWarehouses, addStoLine, createSto, deleteStoLine, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A whole-number field from a form: empty / missing → null (not sent), anything else must be a number. */
@@ -55,6 +56,48 @@ export async function addWarehousesAction(names: string[]) {
     for (const p of ['/blinkit', '/warehouse']) revalidatePath(p);
     return r;
   });
+}
+
+/** Carton size / weight of a SKU: add, correct (the same call) or remove. Needs write access to Blinkit — not to the whole SKU Master. */
+export async function saveDimensionAction(input: { sku: string; l: unknown; b: unknown; h: unknown; w: unknown; boxQty: unknown; create?: boolean; name?: string | null }) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    const r = await getDb().tx(u.id, tx => saveDimension(tx, u.id, { ...input, sku: String(input.sku ?? '').slice(0, 80), create: input.create === true, name: input.name?.slice(0, 300) ?? null }));
+    for (const p of ['/blinkit', '/sku-master', '/planner']) revalidatePath(p);
+    return r;
+  });
+}
+export async function removeDimensionAction(productId: string) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (!uuid.test(productId)) throw new Error('Invalid request');
+    const sku = await getDb().tx(u.id, tx => removeDimension(tx, productId));
+    for (const p of ['/blinkit', '/sku-master']) revalidatePath(p);
+    return { sku };
+  });
+}
+/** Add one SKU (as a planned line) to an STO that already exists. */
+export async function addStoLineAction(ro: string, sku: string, qty: number) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    const r = await getDb().tx(u.id, tx => addStoLine(tx, u.id, String(ro ?? '').slice(0, 60), String(sku ?? '').slice(0, 80), Number(qty)));
+    for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+    return r;
+  });
+}
+/** Delete a line that has not been dispatched (a dispatched one is cancelled instead). */
+export async function deleteStoLineAction(itemId: string) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (!uuid.test(itemId)) throw new Error('Invalid request');
+    const r = await getDb().tx(u.id, tx => deleteStoLine(tx, u.id, itemId));
+    for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
+    return r;
+  });
+}
+/** SKU codes for the "New STO" box, fetched only when that box is opened (they used to be sent with every page view). */
+export async function listSkusAction() {
+  return guarded(async () => { await requireAccess('blinkit', 'write'); return skuCodes(readTx()); });
 }
 
 export async function createStoAction(input: { ro: string; warehouseId: string; createdDate: string; expectedDate?: string | null; apptExpiry?: string | null; priority?: string | null; items: { sku: string; qty: number }[] }) {

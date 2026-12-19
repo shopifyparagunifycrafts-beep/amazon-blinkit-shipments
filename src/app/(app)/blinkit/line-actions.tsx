@@ -3,13 +3,13 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Notice, btnCls, inputCls } from '@/components/ui';
 import { today } from '@/lib/cn';
-import { blinkitLineAction, editBlinkitLineAction } from './actions';
+import { addStoLineAction, blinkitLineAction, deleteStoLineAction, editBlinkitLineAction, listSkusAction } from './actions';
 
 export interface LineInfo {
-  id: string; status: string; required: number; dispatched: number; received: number;
+  id: string; ro: string; sku: string; status: string; required: number; dispatched: number; received: number;
   created?: string | null; expected?: string | null; expiry?: string | null; dispatchDate?: string | null; deliveredDate?: string | null; cancelledDate?: string | null;
 }
-type Mode = null | 'dispatch' | 'deliver' | 'cancel' | 'edit';
+type Mode = null | 'dispatch' | 'deliver' | 'cancel' | 'edit' | 'add';
 const digits = (s: string) => s.replace(/[^\d]/g, '');
 
 /**
@@ -25,6 +25,18 @@ export function LineActions({ line }: { line: LineInfo }) {
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const [ev, setEv] = useState({ qty: '', disp: '', recv: '', created: '', expected: '', expiry: '', dDate: '', vDate: '', cDate: '' });
+  const [addSku, setAddSku] = useState(''); const [addQty, setAddQty] = useState(''); const [skus, setSkus] = useState<string[]>([]);
+  const deletable = ['planned', 'needs_review'].includes(status) && dispatched === 0;
+
+  const openAdd = () => { setMode('add'); setErr(null); setAddSku(''); setAddQty(''); if (!skus.length) listSkusAction().then(r => { if (r.ok) setSkus(r.data); }); };
+  const addLine = () => start(async () => {
+    const r = await addStoLineAction(line.ro, addSku, Number(addQty));
+    if (r.ok) { setMode(null); setErr(null); router.refresh(); } else setErr(r.error);
+  });
+  const del = () => {
+    if (!confirm(`Delete ${line.sku} (${required} units) from STO ${line.ro}?\n\nThis removes the line completely. It is kept in the audit log. If it is the last line, the whole STO is deleted.`)) return;
+    start(async () => { const r = await deleteStoLineAction(id); if (r.ok) { setErr(null); router.refresh(); } else setErr(r.error); });
+  };
 
   const go = (to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null } = {}) => start(async () => {
     const r = await blinkitLineAction(id, to, o);
@@ -37,6 +49,26 @@ export function LineActions({ line }: { line: LineInfo }) {
       dDate: line.dispatchDate ?? '', vDate: line.deliveredDate ?? '', cDate: line.cancelledDate ?? '' });
   };
 
+  if (mode === 'add') {
+    return (
+      <>
+        <button type="button" className={btnCls('ghost')} disabled>Adding…</button>
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="Add SKU to STO">
+          <div className="w-full max-w-md rounded-lg border border-border bg-panel p-4 text-left shadow-xl">
+            <div className="mb-1 text-sm font-semibold">Add a SKU to STO {line.ro}</div>
+            <p className="mb-3 text-xs text-muted">The SKU is added as a <b>required / planned</b> line. Dispatch it afterwards like any other line. A SKU can be on an STO only once.</p>
+            <datalist id="add-line-skus">{skus.map(s => <option key={s} value={s} />)}</datalist>
+            <div className="flex items-end gap-2">
+              <label className="flex-1 text-xs text-muted">SKU (or UPC)<input className={`${inputCls} mt-1 block w-full uppercase`} list="add-line-skus" value={addSku} autoFocus onChange={e => setAddSku(e.target.value)} aria-label="SKU to add to the STO" onKeyDown={e => { if (e.key === 'Enter' && addSku.trim() && addQty) addLine(); }} /></label>
+              <label className="text-xs text-muted">Qty<input className={`${inputCls} mt-1 block w-24 text-right`} inputMode="numeric" value={addQty} onChange={e => setAddQty(digits(e.target.value))} aria-label="Quantity to add to the STO" onKeyDown={e => { if (e.key === 'Enter' && addSku.trim() && addQty) addLine(); }} /></label>
+            </div>
+            {err && <div className="mt-3"><Notice tone="red">{err}</Notice></div>}
+            <div className="mt-4 flex justify-end gap-2"><button type="button" className={btnCls('ghost')} onClick={() => setMode(null)}>Cancel</button><button type="button" className={btnCls('primary')} disabled={pending || !addSku.trim() || !addQty} onClick={addLine}>{pending ? 'Adding…' : 'Add to STO'}</button></div>
+          </div>
+        </div>
+      </>
+    );
+  }
   if (mode === 'edit') {
     const hasDispatch = ['dispatched', 'delivered', 'expired'].includes(status);
     const save = () => start(async () => {
@@ -107,11 +139,13 @@ export function LineActions({ line }: { line: LineInfo }) {
   return (
     <span className="flex items-center gap-1">
       <button type="button" className={btnCls('ghost')} disabled={pending} onClick={openEdit}>Edit</button>
+      <button type="button" className={btnCls('ghost')} disabled={pending} onClick={openAdd} title={`Add another SKU to STO ${line.ro}`}>+ SKU</button>
       {(status === 'planned' || status === 'needs_review') && <button type="button" className={btnCls()} disabled={pending} onClick={() => open('dispatch')}>Dispatch</button>}
       {(status === 'dispatched' || status === 'needs_review') && <button type="button" className={btnCls()} disabled={pending} onClick={() => open('deliver')}>Delivered</button>}
       {status === 'dispatched' && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => go('expired')} title="Appointment expired before delivery">Expired</button>}
       {['planned', 'dispatched', 'expired', 'needs_review'].includes(status) && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => open('cancel')}>Cancel</button>}
       {status === 'needs_review' && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => go('planned')}>Set planned</button>}
+      {deletable && <button type="button" className={`${btnCls('ghost')} text-red-600 hover:bg-red-50`} disabled={pending} onClick={del} title="Delete this line (only possible before it is dispatched)">Delete</button>}
       {err && <span className="max-w-56 whitespace-normal text-xs text-red-600">{err}</span>}
     </span>
   );

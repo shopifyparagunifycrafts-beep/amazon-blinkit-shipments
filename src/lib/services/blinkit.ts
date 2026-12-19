@@ -54,14 +54,17 @@ function where(f: LineFilters) {
 
 export async function listStoLines(tx: Tx, f: LineFilters, page: number, pageSize = 50) {
   const w = where(f);
-  const [{ n }] = await tx.query<{ n: number }>(`select count(*)::int n from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id left join products p on p.id=i.product_id where ${w.sql}`, w.p);
-  const rows = await tx.query<any>(`
+  // the count and the page are independent: ask for both at once (two round trips become one wait)
+  const [[{ n }], rows] = await Promise.all([
+    tx.query<{ n: number }>(`select count(*)::int n from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id left join products p on p.id=i.product_id where ${w.sql}`, w.p),
+    tx.query<any>(`
     select i.id, s.expected_date::text expected_date, s.created_date::text created_date, wh.name warehouse, coalesce(p.display_sku, i.line_key) sku, s.ro_number, i.item_code, i.hsn_code, i.upc, i.description,
            i.qty_required, i.qty_dispatched, i.qty_received, i.landing_rate::float landing_rate, i.mrp::float mrp, i.total_amount::float total_amount, i.status, i.status_blank, s.priority,
            i.short_dispatch, i.short_receipt, s.appointment_expiry::text appointment_expiry, i.conflict_note,
            i.dispatch_date::text dispatch_date, i.delivered_date::text delivered_date, i.cancelled_date::text cancelled_date
       from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id left join products p on p.id=i.product_id left join warehouses wh on wh.id=s.warehouse_id
-     where ${w.sql} order by s.created_date desc nulls last, s.ro_number, p.sku limit ${pageSize} offset ${(Math.max(1, page) - 1) * pageSize}`, w.p);
+     where ${w.sql} order by s.created_date desc nulls last, s.ro_number, p.sku limit ${pageSize} offset ${(Math.max(1, page) - 1) * pageSize}`, w.p),
+  ]);
   return { rows, total: n, pages: Math.max(1, Math.ceil(n / pageSize)) };
 }
 
@@ -327,24 +330,78 @@ export async function createSto(tx: Tx, actor: string, o: NewSto) {
   return { id: sto.id, lines: prod.length };
 }
 
+// ---------------------------------------------------------------- add / delete a line of an existing STO
+
+/** Adds one SKU to an STO that already exists, as a PLANNED line (what Blinkit asked for). A SKU can be on an STO only once — change its quantity instead. */
+export async function addStoLine(tx: Tx, actor: string, ro: string, skuText: string, qtyIn: number) {
+  const [sto] = await tx.query<{ id: string }>(`select id from blinkit_stos where ro_number = $1 for update`, [ro]);
+  if (!sto) throw new Error(`STO ${ro} not found`);
+  const qty = Math.round(Number(qtyIn));
+  if (!(qty > 0) || qty > 10_000_000) throw new Error('Enter a quantity above zero');
+  const s = String(skuText ?? '').trim(); if (!s) throw new Error('Enter the SKU');
+  const pid = (await productIndex(tx)).resolve({ sku: s, asin: null, upc: s });
+  if (!pid) throw new Error(`Not in the SKU Master: ${s}`);
+  const [p] = await tx.query<any>(`select p.id, p.display_sku, p.name, p.hsn_code, p.landing_rate::float landing, p.mrp::float mrp,
+      (select value from sku_identifiers where product_id = p.id and kind = 'upc' order by created_at limit 1) upc,
+      (select value from sku_identifiers where product_id = p.id and kind = 'item_code' order by created_at limit 1) item_code
+    from products p where p.id = $1::uuid`, [pid]);
+  const dup = await tx.query(`select 1 from blinkit_sto_items where sto_id = $1::uuid and (product_id = $2::uuid or line_key = $3)`, [sto.id, p.id, p.display_sku]);
+  if (dup.length) throw new Error(`${p.display_sku} is already on STO ${ro} — edit that line's quantity instead`);
+  const [row] = await tx.query<{ id: string }>(`insert into blinkit_sto_items (sto_id, product_id, line_key, upc, item_code, hsn_code, description, landing_rate, mrp, qty_required, status)
+    values ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,'planned') returning id`, [sto.id, p.id, p.display_sku, p.upc, p.item_code, p.hsn_code, p.name, p.landing, p.mrp, qty]);
+  await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,null,'planned',$2::uuid,'manual')`, [row.id, actor]);
+  return { id: row.id, sku: p.display_sku as string };
+}
+
+/**
+ * Deletes a line that has not left the factory: still planned (or needing review) with nothing dispatched and no stock entry.
+ * A line that was dispatched must be CANCELLED instead (that puts the stock back). When the last line goes, the empty STO goes too.
+ * The deleted line is kept in the audit log (the database row trigger records it).
+ */
+export async function deleteStoLine(tx: Tx, actor: string, itemId: string): Promise<{ sku: string; ro: string; stoDeleted: boolean }> {
+  const [it] = await tx.query<any>(`select i.id, i.status, i.qty_dispatched, i.qty_required, i.sto_id, s.ro_number ro, coalesce(p.display_sku, i.line_key) sku,
+      (select count(*)::int from inventory_transactions where ref_type = 'blinkit_item' and ref_id = i.id::text) ledger
+    from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join products p on p.id = i.product_id where i.id = $1::uuid for update of i`, [itemId]);
+  if (!it) throw new Error('Line not found — it may already be deleted');
+  if (!['planned', 'needs_review'].includes(it.status) || it.qty_dispatched > 0 || it.ledger > 0)
+    throw new Error('Only a line that has not been dispatched can be deleted. Use Cancel for a dispatched line — that puts its stock back.');
+  await tx.query(`delete from blinkit_sto_items where id = $1::uuid`, [itemId]);
+  const [left] = await tx.query<{ n: number }>(`select count(*)::int n from blinkit_sto_items where sto_id = $1::uuid`, [it.sto_id]);
+  let stoDeleted = false;
+  if (left.n === 0) {
+    const [h] = await tx.query<any>(`select ro_number, created_date::text created, expected_date::text expected, priority from blinkit_stos where id = $1::uuid`, [it.sto_id]);
+    await tx.query(`delete from blinkit_stos where id = $1::uuid`, [it.sto_id]);
+    await audit(tx, actor, 'delete', 'blinkit_stos', it.sto_id, { sto: h.ro_number, created: h.created, expected: h.expected, priority: h.priority, reason: 'last line deleted' }, null);
+    stoDeleted = true;
+  }
+  return { sku: it.sku, ro: it.ro, stoDeleted };
+}
+
 // ---------------------------------------------------------------- dispatch summary ("Took a SS" sheet)
 
 export interface SummaryLine { sku: string; qty: number; short: number; boxQty: number; l: number | null; b: number | null; h: number | null; w: number | null }
-/** STOs that have something dispatched, newest first — the list to pick from. */
-export async function stosWithDispatches(tx: Tx) {
+/** Which lines the dispatch summary counts: what has gone out (the sheet's own rule) or what is still only requested (planned). */
+export type SummaryBasis = 'dispatched' | 'planned';
+export const summaryBasis = (v: unknown): SummaryBasis => (v === 'planned' ? 'planned' : 'dispatched');
+/** STOs that have something dispatched (or, for the planned basis, still requested), newest first — the list to pick from. */
+export async function stosWithDispatches(tx: Tx, basis: SummaryBasis = 'dispatched') {
+  const planned = basis === 'planned';
   return tx.query<{ ro: string; warehouse: string | null; created: string | null; lines: number; units: number }>(`
-    select s.ro_number ro, wh.name warehouse, s.created_date::text created, count(*)::int lines, sum(i.qty_dispatched)::int units
+    select s.ro_number ro, wh.name warehouse, s.created_date::text created, count(*)::int lines, sum(${planned ? 'i.qty_required' : 'i.qty_dispatched'})::int units
       from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join warehouses wh on wh.id = s.warehouse_id
-     where i.status = 'dispatched' group by s.id, s.ro_number, wh.name, s.created_date order by s.created_date desc nulls last, s.ro_number desc limit 400`);
+     where i.status = '${planned ? 'planned' : 'dispatched'}' group by s.id, s.ro_number, wh.name, s.created_date order by s.created_date desc nulls last, s.ro_number desc limit 400`);
 }
-/** The dispatched lines of one STO with each SKU's carton size, exactly what the sheet needs to work out boxes, volume and weight. */
-export async function stoSummary(tx: Tx, ro: string): Promise<{ ro: string; warehouse: string | null; lines: SummaryLine[] } | null> {
-  const [h] = await tx.query<{ warehouse: string | null }>(`select wh.name warehouse from blinkit_stos s left join warehouses wh on wh.id = s.warehouse_id where s.ro_number = $1`, [ro]);
-  if (!h) return null;
-  const lines = await tx.query<any>(`
-    select coalesce(p.display_sku, i.line_key) sku, sum(i.qty_dispatched)::int qty, sum(i.short_dispatch)::int short, coalesce(p.box_qty, 1) box_qty,
+/** The lines of one STO with each SKU's carton size, exactly what the sheet needs to work out boxes, volume and weight. */
+export async function stoSummary(tx: Tx, ro: string, basis: SummaryBasis = 'dispatched'): Promise<{ ro: string; warehouse: string | null; lines: SummaryLine[] } | null> {
+  const planned = basis === 'planned';
+  const [header, lines] = await Promise.all([
+    tx.query<{ warehouse: string | null }>(`select wh.name warehouse from blinkit_stos s left join warehouses wh on wh.id = s.warehouse_id where s.ro_number = $1`, [ro]),
+    tx.query<any>(`
+    select coalesce(p.display_sku, i.line_key) sku, sum(${planned ? 'i.qty_required' : 'i.qty_dispatched'})::int qty, ${planned ? '0' : 'sum(i.short_dispatch)'}::int short, coalesce(p.box_qty, 1) box_qty,
            p.box_l::float l, p.box_b::float b, p.box_h::float h, p.box_weight::float w
       from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join products p on p.id = i.product_id
-     where s.ro_number = $1 and i.status = 'dispatched' group by 1, p.box_qty, p.box_l, p.box_b, p.box_h, p.box_weight order by 1`, [ro]);
-  return { ro, warehouse: h.warehouse, lines: lines.map((r: any) => ({ sku: r.sku, qty: r.qty, short: r.short, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w })) };
+     where s.ro_number = $1 and i.status = '${planned ? 'planned' : 'dispatched'}' group by 1, p.box_qty, p.box_l, p.box_b, p.box_h, p.box_weight order by 1`, [ro]),
+  ]);
+  if (!header.length) return null;
+  return { ro, warehouse: header[0].warehouse, lines: lines.map((r: any) => ({ sku: r.sku, qty: r.qty, short: r.short, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w })) };
 }

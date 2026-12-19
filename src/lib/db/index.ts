@@ -9,6 +9,15 @@ let _db: Db | null = null;
 /** Our code always passes JSON as an already-serialised string (`$1::jsonb`). postgres.js would JSON-encode that string a second time, so strings go through untouched. */
 const jsonText = (to: number) => ({ to, from: [114, 3802], serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) });
 
+/**
+ * For pages that only READ. Each query goes out on its own pooled connection, so independent queries can be started together with
+ * Promise.all and the page waits for the slowest one instead of the sum — and there is no BEGIN / COMMIT round trip.
+ * (A transaction runs its statements one after another on a single connection, so Promise.all inside `tx` gains nothing.)
+ */
+export function readTx(): Tx {
+  return { query: (text, params) => getDb().query(text, params) };
+}
+
 /** Server-only. Uses DATABASE_URL (Supabase → Project Settings → Database → Connection string, "Transaction pooler"). */
 export function getDb(): Db {
   if (_db) return _db;

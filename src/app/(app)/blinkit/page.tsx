@@ -1,9 +1,11 @@
 import Link from 'next/link';
-import { getDb } from '@/lib/db';
+import { readTx } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
-import { BLINKIT_STATUSES, blinkitAlerts, blinkitCounts, blinkitFacets, blinkitWarehouses, lineFiltersFromParams, listStoLines, stoSummary, stosWithDispatches, warehouseFlows } from '@/lib/services/blinkit';
+import { DEFAULT_SETTINGS } from '@/lib/engine/settings';
+import { listDimensions } from '@/lib/services/blinkit-dims';
+import { BLINKIT_STATUSES, blinkitAlerts, blinkitCounts, blinkitFacets, blinkitWarehouses, lineFiltersFromParams, listStoLines, stoSummary, stosWithDispatches, summaryBasis, warehouseFlows } from '@/lib/services/blinkit';
 import { Badge, Notice, PageHeader, Pager, SimpleTable, Stat, StatusBadge, Tabs, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { ALERT_LABEL } from '@/lib/alert-labels';
@@ -11,6 +13,7 @@ import { LineActions } from './line-actions';
 import { AlertsTable, FlowsTable } from './tables';
 import { NewSto } from './new-sto';
 import { StoSummary } from './summary';
+import { Dimensions } from './dimensions';
 
 const one = (v: string | string[] | undefined) => { const x = Array.isArray(v) ? v[0] : v; return x && x.trim() ? x.trim() : undefined; };
 const STATUSES = BLINKIT_STATUSES;
@@ -18,7 +21,7 @@ const STATUSES = BLINKIT_STATUSES;
 export default async function BlinkitPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireAccess('blinkit', 'read');
   const sp = await searchParams;
-  const tab = ['sto', 'summary', 'alerts', 'warehouse'].includes(one(sp.tab) ?? '') ? one(sp.tab)! : 'sto';
+  const tab = ['sto', 'summary', 'dimensions', 'alerts', 'warehouse'].includes(one(sp.tab) ?? '') ? one(sp.tab)! : 'sto';
   const canWrite = can(user, 'blinkit', 'write');
   const filters = lineFiltersFromParams(k => (Array.isArray(sp[k]) ? (sp[k] as string[]).join(',') : one(sp[k])));
   // every filter that is set, as URL parameters (used for paging links and the Excel export)
@@ -27,20 +30,24 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
     expFrom: filters.expFrom, expTo: filters.expTo, dispFrom: filters.dispFrom, dispTo: filters.dispTo, qmin: filters.qtyMin?.toString(), qmax: filters.qtyMax?.toString(), short: filters.shortOnly ? '1' : undefined };
   const advancedOn = ['st', 'skus', 'ros', 'expFrom', 'expTo', 'dispFrom', 'dispTo', 'qmin', 'qmax', 'short'].some(k => FILTER_PARAMS[k]);
   const sto = one(sp.sto);
+  const basis = summaryBasis(one(sp.basis));
   const page = Math.max(1, Number(one(sp.page)) || 1);
   const t = today();
 
-  const d = await getDb().tx(null, async tx => {
-    const settings = await loadSettings(tx);
-    const [counts, whs, facets] = await Promise.all([blinkitCounts(tx), blinkitWarehouses(tx), blinkitFacets(tx)]);
-    const stos = tab === 'sto' ? await listStoLines(tx, filters, page, 50) : null;
-    const dispatchable = tab === 'summary' ? await stosWithDispatches(tx) : [];
-    const summary = tab === 'summary' && sto ? await stoSummary(tx, sto) : null;
-    const skus = tab === 'sto' && canWrite ? (await tx.query<{ s: string }>(`select display_sku s from products order by 1 limit 5000`)).map(r => r.s) : [];
-    const alerts = tab === 'alerts' ? await blinkitAlerts(tx, settings, t) : null;
-    const flows = tab === 'warehouse' ? await warehouseFlows(tx, { warehouseId: filters.warehouseId, q: filters.q }, settings.blinkit.staleAfterDays, t) : null;
-    return { settings, counts, whs, facets, stos, alerts, flows, dispatchable, summary, skus };
-  });
+  // A read-only page: every query is started together and the page waits for the slowest one, not for the sum of them all.
+  const rx = readTx();
+  const settingsP = tab === 'alerts' || tab === 'warehouse' ? loadSettings(rx) : Promise.resolve(DEFAULT_SETTINGS);   // the other tabs never read settings
+  const [settings, counts, whs, facets, stos, dispatchable, summary, dims, alerts, flows] = await Promise.all([
+    settingsP,
+    blinkitCounts(rx), blinkitWarehouses(rx), blinkitFacets(rx),
+    tab === 'sto' ? listStoLines(rx, filters, page, 50) : Promise.resolve(null),
+    tab === 'summary' ? stosWithDispatches(rx, basis) : Promise.resolve([]),
+    tab === 'summary' && sto ? stoSummary(rx, sto, basis) : Promise.resolve(null),
+    tab === 'dimensions' || tab === 'summary' ? listDimensions(rx) : Promise.resolve([]),
+    tab === 'alerts' ? settingsP.then(s => blinkitAlerts(rx, s, t)) : Promise.resolve(null),
+    tab === 'warehouse' ? settingsP.then(s => warehouseFlows(rx, { warehouseId: filters.warehouseId, q: filters.q }, s.blinkit.staleAfterDays, t)) : Promise.resolve(null),
+  ]);
+  const d = { settings, counts, whs, facets, stos, alerts, flows, dispatchable, summary, dims };
   const qs = (over: Record<string, string | number | undefined>) => { const p = new URLSearchParams(); const all: Record<string, string | number | undefined> = { tab, ...FILTER_PARAMS, ...over }; for (const [k, v] of Object.entries(all)) if (v !== undefined && v !== '') p.set(k, String(v)); return '/blinkit?' + p.toString(); };
   const c = d.counts;
   const SEV_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 };
@@ -58,7 +65,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         <Stat label="Cancelled" value={fmt(c.cancelled)} href={qs({ tab: 'sto', status: 'cancelled', page: undefined })} />
         <Stat label="Needs review" value={fmt(c.review)} tone={c.review ? 'amber' : undefined} href={qs({ tab: 'sto', status: 'needs_review', page: undefined })} />
       </div>
-      <Tabs active={tab} tabs={[{ id: 'sto', label: 'STO lines', href: '/blinkit' }, { id: 'summary', label: 'Dispatch summary', href: '/blinkit?tab=summary' }, { id: 'alerts', label: 'Alerts', href: '/blinkit?tab=alerts' }, { id: 'warehouse', label: 'Warehouse flows', href: '/blinkit?tab=warehouse' }]} />
+      <Tabs active={tab} tabs={[{ id: 'sto', label: 'STO lines', href: '/blinkit' }, { id: 'summary', label: 'Dispatch summary', href: '/blinkit?tab=summary' }, { id: 'dimensions', label: 'Carton sizes (VM / DM)', href: '/blinkit?tab=dimensions' }, { id: 'alerts', label: 'Alerts', href: '/blinkit?tab=alerts' }, { id: 'warehouse', label: 'Warehouse flows', href: '/blinkit?tab=warehouse' }]} />
 
       {(tab === 'sto' || tab === 'warehouse') && (
         <form method="get" className="mb-3 flex flex-wrap items-end gap-2">
@@ -93,9 +100,11 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         </form>
       )}
 
-      {tab === 'sto' && canWrite && <NewSto warehouses={d.whs} priorities={d.facets.priorities} skus={d.skus} />}
+      {tab === 'sto' && canWrite && <NewSto warehouses={d.whs} priorities={d.facets.priorities} />}
 
-      {tab === 'summary' && <StoSummary options={d.dispatchable} selected={sto ?? ''} data={d.summary} />}
+      {tab === 'summary' && <StoSummary key={`${basis}|${sto ?? ''}`} options={d.dispatchable} selected={sto ?? ''} basis={basis} data={d.summary} sizes={d.dims.map(x => ({ sku: x.sku, boxQty: x.boxQty, l: x.l, b: x.b, h: x.h, w: x.w }))} />}
+
+      {tab === 'dimensions' && <Dimensions rows={d.dims} canWrite={canWrite} prefillSku={one(sp.sku)} />}
 
       {tab === 'sto' && d.stos && (
         <div className="rounded-lg border border-border bg-panel">
@@ -111,7 +120,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
                 <td className="whitespace-nowrap" title={r.conflict_note ?? ''}><StatusBadge s={r.status} />{r.status_blank && <span className="ml-1" title="Status was blank in the workbook"><Badge tone="gray">blank</Badge></span>}</td>
                 <td>{r.priority ?? ''}</td><td className="whitespace-nowrap">{r.appointment_expiry ? String(r.appointment_expiry).slice(0, 10) : ''}</td>
                 <td className="whitespace-nowrap">{r.dispatch_date ?? ''}</td><td className="whitespace-nowrap">{r.delivered_date ?? ''}</td>
-                {canWrite && <td><LineActions line={{ id: r.id, status: r.status, required: r.qty_required, dispatched: r.qty_dispatched, received: r.qty_received, created: r.created_date, expected: r.expected_date, expiry: r.appointment_expiry,
+                {canWrite && <td><LineActions line={{ id: r.id, ro: r.ro_number, sku: r.sku, status: r.status, required: r.qty_required, dispatched: r.qty_dispatched, received: r.qty_received, created: r.created_date, expected: r.expected_date, expiry: r.appointment_expiry,
                   dispatchDate: r.dispatch_date, deliveredDate: r.delivered_date, cancelledDate: r.cancelled_date }} /></td>}
               </tr>
             ))}
