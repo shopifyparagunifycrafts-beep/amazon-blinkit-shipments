@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { makeTestDb } from './helpers';
 import type { Db } from '@/lib/db/types';
 import { factoryId } from '@/lib/services/inventory';
-import { cancelSto, createSto, deleteSto, listStos, moveStoLines, stoDetail, lineFiltersFromParams } from '@/lib/services/blinkit';
+import { cancelSto, createSto, deleteSto, listStos, moveStoLines, returnBlinkitLine, returnBlinkitSto, setBlinkitLineStatus, stoDetail, lineFiltersFromParams } from '@/lib/services/blinkit';
 
 const ACTOR = '88888888-8888-8888-8888-888888888888';
 
@@ -70,5 +70,57 @@ describe('whole-STO view and actions', () => {
     expect(await db.tx(ACTOR, tx => deleteSto(tx, ACTOR, 'RO-3'))).toEqual({ deleted: 2 });
     expect(await db.tx(null, tx => stoDetail(tx, 'RO-3'))).toBeNull();
     await expect(db.tx(ACTOR, tx => deleteSto(tx, ACTOR, 'RO-3'))).rejects.toThrow(/not found/);
+  });
+});
+
+describe('a cancelled line goes back to the STO', () => {
+  let db: Db; let a: string; let b: string;
+  const onHand = async (p: string) => Number((await db.query<{ n: number }>(`select coalesce(sum(qty_on_hand),0)::int n from inventory_balances where product_id = $1::uuid`, [p]))[0].n);
+  const line = async (sku: string) => (await db.query<any>(`select i.id, i.status, i.qty_dispatched, i.short_dispatch, i.dispatch_date::text dd, i.cancelled_date::text cd, i.cancel_reason from blinkit_sto_items i join products p on p.id = i.product_id where p.sku = $1`, [sku]))[0];
+  beforeAll(async () => {
+    db = (await makeTestDb()).db;
+    await db.query(`insert into profiles (id, email, role) values ($1::uuid, 'c@y.z', 'super_admin')`, [ACTOR]);
+    const wh = (await db.query<{ id: string }>(`insert into warehouses (code, name, kind) values ('K7','Kolkata K7','blinkit_wh') returning id`))[0].id;
+    const f = await db.tx(ACTOR, tx => factoryId(tx));
+    for (const s of ['C-A', 'C-B']) await db.query(`insert into products (sku, display_sku, name, box_qty, sold_on_blinkit) values ($1,$1,$1,10,true)`, [s]);
+    a = (await db.query<{ id: string }>(`select id from products where sku='C-A'`))[0].id; b = (await db.query<{ id: string }>(`select id from products where sku='C-B'`))[0].id;
+    for (const p of [a, b]) await db.query(`select post_inventory_txn($1::uuid,$2::uuid,'adjustment'::txn_type,100,0,now(),null,null,'opening',null,$3::uuid,false)`, [p, f, ACTOR]);
+    await db.tx(ACTOR, tx => createSto(tx, ACTOR, { ro: 'RO-C', warehouseId: wh, createdDate: '2026-12-01', items: [{ sku: 'C-A', qty: 50 }, { sku: 'C-B', qty: 30 }] }));
+  }, 60000);
+
+  it('cancel then Return to STO: required again, stock right, and it can be dispatched and cancelled again', async () => {
+    const l = await line('C-A');
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'dispatched', { qty: 50, date: '2026-12-05', today: '2026-12-05' }));
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'cancelled', { reason: 'Blinkit said no', date: '2026-12-06', today: '2026-12-06' }));
+    expect(await onHand(a)).toBe(100);                                                   // cancel put the stock back
+    expect(await line('C-A')).toMatchObject({ status: 'cancelled', cancel_reason: 'Blinkit said no', cd: '2026-12-06' });
+    const r = await db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, l.id, 'planned', '2026-12-07'));
+    expect(r).toMatchObject({ from: 'cancelled', stockBack: 0 });                        // nothing extra: the stock was already back
+    expect(await onHand(a)).toBe(100);
+    expect(await line('C-A')).toMatchObject({ status: 'planned', qty_dispatched: 0, short_dispatch: 0, dd: null, cd: null, cancel_reason: null });
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'dispatched', { qty: 40, date: '2026-12-08', today: '2026-12-08' }));
+    expect(await onHand(a)).toBe(60);                                                    // stock moves again
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'cancelled', { date: '2026-12-09', today: '2026-12-09' }));
+    expect(await onHand(a)).toBe(100);                                                   // and comes back again
+  });
+
+  it('a line cancelled after "expired" still had its stock out: Return to STO puts it back', async () => {
+    const l = await line('C-B');
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'dispatched', { qty: 30, date: '2026-12-05', today: '2026-12-05' }));
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'expired', { today: '2026-12-06' }));
+    await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, l.id, 'cancelled', { date: '2026-12-06', today: '2026-12-06' }));
+    expect(await onHand(b)).toBe(70);
+    expect(await db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, l.id, 'planned', '2026-12-07'))).toMatchObject({ from: 'cancelled', stockBack: 30 });
+    expect(await onHand(b)).toBe(100);
+  });
+
+  it('a whole cancelled STO comes back with Return to STO; other states are refused', async () => {
+    await db.tx(ACTOR, tx => cancelSto(tx, ACTOR, 'RO-C', 'oops', '2026-12-10', '2026-12-10'));
+    expect((await db.query<any>(`select distinct status from blinkit_sto_items`)).map((r: any) => r.status)).toEqual(['cancelled']);
+    expect(await db.tx(ACTOR, tx => returnBlinkitSto(tx, ACTOR, 'RO-C', 'planned', '2026-12-10'))).toEqual({ ro: 'RO-C', moved: 2, untouched: 0, stockBack: 0 });
+    expect((await db.query<any>(`select distinct status from blinkit_sto_items`)).map((r: any) => r.status)).toEqual(['planned']);
+    await expect(db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, '00000000-0000-0000-0000-000000000000', 'planned'))).rejects.toThrow(/not found/);
+    const l = await line('C-A');
+    await expect(db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, l.id, 'planned'))).rejects.toThrow(/only a dispatched \/ cancelled line/);   // planned already
   });
 });

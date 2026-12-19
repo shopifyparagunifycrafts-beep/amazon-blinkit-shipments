@@ -126,7 +126,7 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
     if (!Number.isInteger(q) || q < 0 || q > it.qty_required) throw new Error(`Dispatch quantity must be between 0 and ${it.qty_required}`);
     if (!it.product_id) throw new Error('This line has no SKU mapping yet — resolve it in the mapping queue first');
     // A line sent back to the STO ("return") can be dispatched again: each dispatch gets its own ledger key, otherwise the repeat would be ignored as a duplicate and stock would not move.
-    const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status = 'dispatched' and to_status = 'planned'`, [itemId]);
+    const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status in ('dispatched', 'cancelled') and to_status = 'planned'`, [itemId]);
     if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
     await tx.query(`update blinkit_sto_items set status='dispatched', qty_dispatched=$2, short_dispatch=$3, status_blank=false, dispatch_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_required - q, on]);
   } else if (to === 'delivered') {
@@ -137,8 +137,9 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
     await tx.query(`update blinkit_sto_items set status='delivered', qty_received=$2, short_receipt=$3, delivered_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_dispatched - q, on]);
   } else if (to === 'cancelled') {
     notFuture(on, now, 'The cancellation date');
+    const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status in ('dispatched', 'cancelled') and to_status = 'planned'`, [itemId]);
     if (it.status === 'dispatched' && it.product_id && it.qty_dispatched > 0)
-      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty_dispatched, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id, actor });
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty_dispatched, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
     await tx.query(`update blinkit_sto_items set status='cancelled', cancel_reason=$2, cancelled_date=$3::date, status_blank=false where id=$1::uuid`, [itemId, o.reason ?? null, on]);
   } else await tx.query(`update blinkit_sto_items set status=$2::line_status, conflict_note=null where id=$1::uuid`, [itemId, to]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
@@ -147,11 +148,11 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
 // ---------------------------------------------------------------- send a line (or a whole STO) one step back
 
 export type ReturnTarget = 'planned' | 'dispatched';
-const RETURN_FROM: Record<ReturnTarget, string[]> = { planned: ['dispatched'], dispatched: ['delivered', 'expired'] };
+const RETURN_FROM: Record<ReturnTarget, string[]> = { planned: ['dispatched', 'cancelled'], dispatched: ['delivered', 'expired'] };
 
 /**
  * Sends one line one step back:
- *  - "Return to STO"      (target planned):    dispatched → required / planned. The dispatched quantity, short and dispatch date are cleared, and any stock that really left the
+ *  - "Return to STO"      (target planned):    dispatched or cancelled → required / planned. The dispatched quantity, short and dispatch date are cleared, and any stock that really left the
  *                                              factory ledger for this line is put back (an adjustment entry — the ledger is never edited).
  *  - "Return to dispatch" (target dispatched): delivered or appointment-expired → dispatched. The received quantity, short on delivery and delivery date are cleared.
  * Imported history that never went through the ledger moves no stock. Every move is written to the status history and the audit log.
@@ -170,7 +171,7 @@ export async function returnBlinkitLine(tx: Tx, actor: string, itemId: string, t
       await postTxn(tx, { productId: it.product_id, warehouseId: await factoryId(tx), type: 'adjustment', qty: stockBack, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
         remarks: `Blinkit STO ${it.ro} ${it.sku}: returned to STO (required) — stock put back`, idem: `bl-return:${itemId}:${crypto.randomUUID()}`, actor });
     }
-    await tx.query(`update blinkit_sto_items set status = 'planned', qty_dispatched = 0, short_dispatch = 0, dispatch_date = null, status_blank = false, conflict_note = null where id = $1::uuid`, [itemId]);
+    await tx.query(`update blinkit_sto_items set status = 'planned', qty_dispatched = 0, short_dispatch = 0, dispatch_date = null, cancel_reason = null, cancelled_date = null, status_blank = false, conflict_note = null where id = $1::uuid`, [itemId]);
   } else {
     await tx.query(`update blinkit_sto_items set status = 'dispatched', qty_received = 0, short_receipt = 0, delivered_date = null, conflict_note = null where id = $1::uuid`, [itemId]);
   }

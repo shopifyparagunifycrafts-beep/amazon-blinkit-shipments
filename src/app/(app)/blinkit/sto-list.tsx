@@ -6,7 +6,7 @@ import { Badge, Notice, StatusBadge, btnCls, inputCls } from '@/components/ui';
 import { cn, fmt, today } from '@/lib/cn';
 import { boxesFor, dmPerUnit, hasSize, vmPerUnit } from '@/lib/engine/dimensions';
 import type { StoLineDetail, StoRow } from '@/lib/services/blinkit';
-import { cancelStoAction, deleteStoAction, moveStoLinesAction, returnStoAction, stoDetailAction } from './actions';
+import { addStoLineAction, cancelStoAction, deleteStoAction, listSkusAction, moveStoLinesAction, returnStoAction, stoDetailAction } from './actions';
 import { LineActions } from './line-actions';
 
 type Detail = NonNullable<Awaited<ReturnType<typeof stoDetailAction>> extends infer R ? R extends { ok: true; data: infer D } ? D : never : never>;
@@ -49,11 +49,35 @@ export function StoList({ rows, canWrite, openRo }: { rows: StoRow[]; canWrite: 
 
 type Mode = null | 'dispatch' | 'deliver' | 'cancel';
 
+/** One "+ SKU" for the whole STO: adds the SKU as a required / planned line. */
+function AddSkuDialog({ ro, onClose, onAdded }: { ro: string; onClose: () => void; onAdded: () => void }) {
+  const [sku, setSku] = useState(''); const [qty, setQty] = useState(''); const [skus, setSkus] = useState<string[]>([]);
+  const [err, setErr] = useState<string | null>(null); const [pending, start] = useTransition();
+  useEffect(() => { listSkusAction().then(r => { if (r.ok) setSkus(r.data); }); }, []);
+  const add = () => start(async () => { const r = await addStoLineAction(ro, sku, Number(qty)); if (r.ok) { onAdded(); onClose(); } else setErr(r.error); });
+  const ready = !!sku.trim() && !!qty && Number(qty) > 0;
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="Add SKU to STO">
+      <div className="w-full max-w-md rounded-lg border border-border bg-panel p-4 text-left shadow-xl">
+        <div className="mb-1 text-sm font-semibold">Add a SKU to STO {ro}</div>
+        <p className="mb-3 text-xs text-muted">The SKU is added as a <b>required / planned</b> line. Dispatch it afterwards like any other line. A SKU can be on an STO only once.</p>
+        <datalist id="add-line-skus">{skus.map(s => <option key={s} value={s} />)}</datalist>
+        <div className="flex items-end gap-2">
+          <label className="flex-1 text-xs text-muted">SKU (or UPC)<input className={`${inputCls} mt-1 block w-full uppercase`} list="add-line-skus" value={sku} autoFocus onChange={e => setSku(e.target.value)} aria-label="SKU to add to the STO" onKeyDown={e => { if (e.key === 'Enter' && ready) add(); }} /></label>
+          <label className="text-xs text-muted">Qty<input className={`${inputCls} mt-1 block w-24 text-right`} inputMode="numeric" value={qty} onChange={e => setQty(digits(e.target.value))} aria-label="Quantity to add to the STO" onKeyDown={e => { if (e.key === 'Enter' && ready) add(); }} /></label>
+        </div>
+        {err && <div className="mt-3"><Notice tone="red">{err}</Notice></div>}
+        <div className="mt-4 flex justify-end gap-2"><button type="button" className={btnCls('ghost')} onClick={onClose}>Cancel</button><button type="button" className={btnCls('primary')} disabled={pending || !ready} onClick={add}>{pending ? 'Adding…' : 'Add to STO'}</button></div>
+      </div>
+    </div>
+  );
+}
+
 function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; onClose: () => void }) {
   const router = useRouter();
   const [d, setD] = useState<Detail | null | undefined>(undefined);   // undefined = loading, null = not found
   const [err, setErr] = useState<string | null>(null); const [msg, setMsg] = useState<string | null>(null);
-  const [mode, setMode] = useState<Mode>(null);
+  const [mode, setMode] = useState<Mode>(null); const [adding, setAdding] = useState(false);
   const [qty, setQty] = useState<Record<string, string>>({});
   const [on, setOn] = useState(today()); const [reason, setReason] = useState('');
   const [pending, start] = useTransition();
@@ -88,7 +112,7 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
     run(() => deleteStoAction(ro), `STO ${ro} deleted.`, true);
   };
   const back = (to: 'planned' | 'dispatched') => {
-    const t = to === 'planned' ? 'REQUIRED (the dispatched stock goes back to the factory)' : 'DISPATCHED (received quantity and delivery date are cleared)';
+    const t = to === 'planned' ? 'REQUIRED (dispatched stock goes back to the factory; cancelled lines are un-cancelled)' : 'DISPATCHED (received quantity and delivery date are cleared)';
     if (confirm(`Send the eligible lines of STO ${ro} back to ${t}?`)) run(() => returnStoAction(ro, to), `STO ${ro} moved back.`);
   };
 
@@ -101,6 +125,7 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/40 p-3" role="dialog" aria-modal="true" aria-label={`STO ${ro}`} onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      {adding && <AddSkuDialog ro={ro} onClose={() => setAdding(false)} onAdded={changed} />}
       <div className="flex max-h-full w-full max-w-6xl flex-col rounded-lg border border-border bg-panel shadow-xl">
         <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div>
@@ -117,13 +142,14 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
             <>
               {canWrite && (
                 <div className="mb-3 flex flex-wrap items-center gap-2">
+                  <button type="button" className={btnCls('outline')} onClick={() => { setMode(null); setAdding(true); }} title={`Add another SKU to STO ${ro}`}>+ SKU</button>
                   {planned.length > 0 && <button type="button" className={btnCls(mode === 'dispatch' ? 'primary' : 'outline')} onClick={() => open('dispatch')}>Dispatch ({planned.length})</button>}
                   {dispatched.length > 0 && <button type="button" className={btnCls(mode === 'deliver' ? 'primary' : 'outline')} onClick={() => open('deliver')}>Delivered ({dispatched.length})</button>}
                   {canCancel && <button type="button" className={btnCls(mode === 'cancel' ? 'primary' : 'ghost')} onClick={() => open('cancel')}>Cancel STO…</button>}
-                  {lines.some(l => l.status === 'dispatched') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => back('planned')}>Return to STO</button>}
+                  {lines.some(l => l.status === 'dispatched' || l.status === 'cancelled') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => back('planned')}>Return to STO</button>}
                   {lines.some(l => l.status === 'delivered' || l.status === 'expired') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => back('dispatched')}>Return to dispatch</button>}
                   {canDelete && <button type="button" className={`${btnCls('ghost')} text-red-600 hover:bg-red-50`} disabled={pending} onClick={remove}>Delete STO</button>}
-                  <span className="ml-auto text-xs text-muted">Edit, + SKU, delete and short quantity: use the buttons on each line.</span>
+                  <span className="ml-auto text-xs text-muted">Edit, delete and short quantity: use the buttons on each line.</span>
                 </div>)}
 
               {mode && (

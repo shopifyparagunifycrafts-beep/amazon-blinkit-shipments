@@ -30,7 +30,7 @@ export function ReturnSto() {
         <button type="button" className={btnCls('primary')} disabled={pending || !ro.trim()} onClick={() => go('planned')}>Return to STO</button>
         <button type="button" className={btnCls('primary')} disabled={pending || !ro.trim()} onClick={() => go('dispatched')}>Return to dispatch</button>
       </div>
-      <p className="mt-2 text-xs text-muted"><b>Return to STO</b>: dispatched lines go back to “required / planned” (dispatched quantity and date cleared, stock put back in the factory). <b>Return to dispatch</b>: delivered or appointment-expired lines go back to “dispatched” (received quantity and delivery date cleared). Every move is in the status history and audit log.</p>
+      <p className="mt-2 text-xs text-muted"><b>Return to STO</b>: dispatched lines go back to “required / planned” (dispatched quantity and date cleared, stock put back in the factory), and cancelled lines are un-cancelled back to “required / planned”. <b>Return to dispatch</b>: delivered or appointment-expired lines go back to “dispatched” (received quantity and delivery date cleared). Every move is in the status history and audit log.</p>
     </div>
   );
 }

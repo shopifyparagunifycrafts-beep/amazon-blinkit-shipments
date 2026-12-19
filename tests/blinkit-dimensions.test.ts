@@ -183,7 +183,7 @@ describe('return a line / STO one step back', () => {
     expect(r).toMatchObject({ sku: 'R-A', from: 'dispatched', stockBack: 45 });
     expect(await onHand(pa)).toBe(100);
     expect((await lines('RO-R'))[0]).toMatchObject({ status: 'planned', qty_required: 50, qty_dispatched: 0, short_dispatch: 0, dd: null });
-    await expect(db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, ids[0].id, 'planned'))).rejects.toThrow(/only a dispatched line/);   // already back: no double stock
+    await expect(db.tx(ACTOR, tx => returnBlinkitLine(tx, ACTOR, ids[0].id, 'planned'))).rejects.toThrow(/only a dispatched \/ cancelled line/);   // already back: no double stock
     expect(await onHand(pa)).toBe(100);
     // it can be dispatched again, and the stock moves again
     await db.tx(ACTOR, tx => setBlinkitLineStatus(tx, ACTOR, ids[0].id, 'dispatched', { qty: 50, date: '2026-12-04', today: '2026-12-05' }));
