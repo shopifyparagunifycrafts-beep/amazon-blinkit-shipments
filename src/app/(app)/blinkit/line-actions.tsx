@@ -16,9 +16,10 @@ const digits = (s: string) => s.replace(/[^\d]/g, '');
  * Inline workflow buttons for one STO line. Dispatch / deliver / cancel ask for the quantity (where it applies) and the date the thing really happened,
  * and say how many are short as you type. "Edit" opens every date and quantity of the line for correction.
  */
-export function LineActions({ line }: { line: LineInfo }) {
+export function LineActions({ line, onDone }: { line: LineInfo; onDone?: () => void }) {
   const { id, status, required, dispatched, received } = line;
   const router = useRouter();
+  const done = () => { router.refresh(); onDone?.(); };
   const [mode, setMode] = useState<Mode>(null);
   const [val, setVal] = useState('');
   const [on, setOn] = useState('');
@@ -31,23 +32,23 @@ export function LineActions({ line }: { line: LineInfo }) {
   const openAdd = () => { setMode('add'); setErr(null); setAddSku(''); setAddQty(''); if (!skus.length) listSkusAction().then(r => { if (r.ok) setSkus(r.data); }); };
   const addLine = () => start(async () => {
     const r = await addStoLineAction(line.ro, addSku, Number(addQty));
-    if (r.ok) { setMode(null); setErr(null); router.refresh(); } else setErr(r.error);
+    if (r.ok) { setMode(null); setErr(null); done(); } else setErr(r.error);
   });
   const back = (to: 'planned' | 'dispatched') => {
     const msg = to === 'planned'
       ? `Return ${line.sku} (STO ${line.ro}) to the STO as REQUIRED?\n\nIts dispatched quantity (${dispatched}) and dispatch date are cleared, and the stock that left the factory for it is put back.`
       : `Return ${line.sku} (STO ${line.ro}) to DISPATCHED?\n\nIts ${status === 'delivered' ? 'received quantity and delivery date are' : 'expired status is'} cleared. Stock is not touched.`;
     if (!confirm(msg)) return;
-    start(async () => { const r = await returnLineAction(id, to); if (r.ok) { setErr(null); router.refresh(); } else setErr(r.error); });
+    start(async () => { const r = await returnLineAction(id, to); if (r.ok) { setErr(null); done(); } else setErr(r.error); });
   };
   const del = () => {
     if (!confirm(`Delete ${line.sku} (${required} units) from STO ${line.ro}?\n\nThis removes the line completely. It is kept in the audit log. If it is the last line, the whole STO is deleted.`)) return;
-    start(async () => { const r = await deleteStoLineAction(id); if (r.ok) { setErr(null); router.refresh(); } else setErr(r.error); });
+    start(async () => { const r = await deleteStoLineAction(id); if (r.ok) { setErr(null); done(); } else setErr(r.error); });
   };
 
   const go = (to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null } = {}) => start(async () => {
     const r = await blinkitLineAction(id, to, o);
-    if (r.ok) { setMode(null); setErr(null); router.refresh(); } else setErr(r.error);
+    if (r.ok) { setMode(null); setErr(null); done(); } else setErr(r.error);
   });
   const open = (m: 'dispatch' | 'deliver' | 'cancel') => { setMode(m); setErr(null); setOn(today()); setVal(m === 'dispatch' ? String(required) : m === 'deliver' ? String(dispatched) : ''); };
   const openEdit = () => {
@@ -91,7 +92,7 @@ export function LineActions({ line }: { line: LineInfo }) {
       if (status === 'cancelled' && ev.cDate !== (line.cancelledDate ?? '')) o.cancelledDate = ev.cDate || null;
       if (!Object.keys(o).length) { setMode(null); return; }
       const r = await editBlinkitLineAction(id, o);
-      if (r.ok) { setMode(null); setErr(null); router.refresh(); } else setErr(r.error);
+      if (r.ok) { setMode(null); setErr(null); done(); } else setErr(r.error);
     });
     const nd = Number(ev.disp || 0);
     const shortDispatch = Math.max(0, required - (hasDispatch ? nd : 0));

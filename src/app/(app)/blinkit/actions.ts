@@ -3,8 +3,10 @@ import { revalidatePath } from 'next/cache';
 import { getDb, readTx } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { readDate } from '@/lib/dates';
-import { removeDimension, saveDimension, skuCodes } from '@/lib/services/blinkit-dims';
-import { addBlinkitWarehouses, addStoLine, createSto, deleteStoLine, returnBlinkitLine, returnBlinkitSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
+import { readWorkbook, sha256 } from '@/lib/import/common';
+import { parseDimensionSheet } from '@/lib/import/dimensions';
+import { commitDimensionImport, planDimensionImport, removeDimension, saveDimension, skuCodes, type ImportItem } from '@/lib/services/blinkit-dims';
+import { addBlinkitWarehouses, addStoLine, cancelSto, createSto, deleteSto, deleteStoLine, moveStoLines, stoDetail, returnBlinkitLine, returnBlinkitSto, editBlinkitLine, setBlinkitLineStatus, type BlinkitLineEdit } from '@/lib/services/blinkit';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** A whole-number field from a form: empty / missing → null (not sent), anything else must be a number. */
@@ -76,6 +78,42 @@ export async function removeDimensionAction(productId: string) {
     return { sku };
   });
 }
+// ---- carton sizes from the workbook (ItemDataBase sheet): preview first, then apply the very same file
+async function readDimensionFile(fd: FormData) {
+  const f = fd.get('file');
+  if (!(f instanceof File) || f.size === 0) throw new Error('Choose the Blinkit Excel file first');
+  if (f.size > 30 * 1024 * 1024) throw new Error('File is larger than 30 MB');
+  if (!/\.(xlsx|xlsm|xls)$/i.test(f.name)) throw new Error('Choose the Blinkit workbook (.xlsx)');
+  const buf = Buffer.from(await f.arrayBuffer());
+  let wb; try { wb = readWorkbook(buf); } catch { throw new Error('That file could not be read'); }
+  const parsed = parseDimensionSheet(wb);
+  if (parsed.issues.some(i => i.code === 'missing_sheet')) throw new Error(parsed.issues[0].message);
+  const mode = fd.get('mode') === 'overwrite' ? 'overwrite' as const : 'fill' as const;
+  const opts = { mode, boxQty: fd.get('boxQty') === '1', create: fd.get('create') === '1' };
+  return { parsed, opts, meta: { fileName: f.name.slice(0, 200), sha256: sha256(buf) } };
+}
+export type DimensionPreview = { fileName: string; sha256: string; items: ImportItem[]; counts: Record<string, number>; issues: { severity: string; message: string; row?: number }[]; sheetSkus: number };
+
+export async function previewDimensionImportAction(fd: FormData) {
+  return guarded<DimensionPreview>(async () => {
+    await requireAccess('blinkit', 'write');
+    const { parsed, opts, meta } = await readDimensionFile(fd);
+    const plan = await getDb().tx(null, tx => planDimensionImport(tx, parsed.rows, opts));
+    return { ...meta, items: plan.items.slice(0, 2000), counts: plan.counts, issues: parsed.issues.slice(0, 200).map(i => ({ severity: i.severity, message: i.message, row: i.row })), sheetSkus: parsed.rows.length };
+  });
+}
+export async function commitDimensionImportAction(fd: FormData) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (fd.get('confirm') !== 'yes') throw new Error('Tick the confirmation box to apply the import');
+    const { parsed, opts, meta } = await readDimensionFile(fd);
+    if (fd.get('expectedSha') !== meta.sha256) throw new Error('The file differs from the one you previewed. Preview it again.');
+    const r = await getDb().tx(u.id, async tx => commitDimensionImport(tx, u.id, (await planDimensionImport(tx, parsed.rows, opts)).items, { ...meta, opts }));
+    for (const p of ['/blinkit', '/sku-master']) revalidatePath(p);
+    return r;
+  });
+}
+
 /** Send one line one step back: dispatched → planned ("Return to STO"), delivered / expired → dispatched ("Return to dispatch"). */
 export async function returnLineAction(itemId: string, to: 'planned' | 'dispatched') {
   return guarded(async () => {
@@ -131,5 +169,37 @@ export async function createStoAction(input: { ro: string; warehouseId: string; 
       items: input.items.map(i => ({ sku: String(i.sku ?? '').slice(0, 80), qty: Number(i.qty) })) }));
     for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
     return r;
+  });
+}
+
+// ---- a whole STO: open it, dispatch / deliver its lines together, cancel or delete it
+const roOf = (v: unknown) => { const s = String(v ?? '').trim(); if (!s || s.length > 80) throw new Error('Invalid STO number'); return s; };
+const bump = () => { for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p); };
+
+export async function stoDetailAction(ro: string) {
+  return guarded(async () => { await requireAccess('blinkit', 'read'); return stoDetail(readTx(), roOf(ro)); });
+}
+export async function moveStoLinesAction(ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    if (to !== 'dispatched' && to !== 'delivered') throw new Error('Invalid request');
+    if (!Array.isArray(items)) throw new Error('Invalid request');
+    const list = items.map(i => { if (!uuid.test(String(i?.id))) throw new Error('Invalid request'); const q = whole(i.qty, 'Quantity'); if (q === null || q < 0) throw new Error('Enter a quantity for every line'); return { id: String(i.id), qty: q }; });
+    const r = await getDb().tx(u.id, tx => moveStoLines(tx, u.id, roOf(ro), to, list, readDate(date, 'Date') ?? null));
+    bump(); return r;
+  });
+}
+export async function cancelStoAction(ro: string, reason: string | null, date: string | null) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    const r = await getDb().tx(u.id, tx => cancelSto(tx, u.id, roOf(ro), reason?.slice(0, 300) || null, readDate(date, 'Date') ?? null));
+    bump(); return r;
+  });
+}
+export async function deleteStoAction(ro: string) {
+  return guarded(async () => {
+    const u = await requireAccess('blinkit', 'write');
+    const r = await getDb().tx(u.id, tx => deleteSto(tx, u.id, roOf(ro)));
+    bump(); return r;
   });
 }

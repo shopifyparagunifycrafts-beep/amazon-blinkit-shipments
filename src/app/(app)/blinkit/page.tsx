@@ -5,7 +5,7 @@ import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
 import { DEFAULT_SETTINGS } from '@/lib/engine/settings';
 import { listDimensions } from '@/lib/services/blinkit-dims';
-import { BLINKIT_STATUSES, blinkitAlerts, blinkitCounts, blinkitFacets, blinkitWarehouses, lineFiltersFromParams, listStoLines, stoSummary, stosWithDispatches, summaryBasis, warehouseFlows } from '@/lib/services/blinkit';
+import { BLINKIT_STATUSES, blinkitAlerts, blinkitCounts, blinkitFacets, blinkitWarehouses, lineFiltersFromParams, listStoLines, listStos, stoSummary, stosWithDispatches, summaryBasis, warehouseFlows } from '@/lib/services/blinkit';
 import { Badge, Notice, PageHeader, Pager, SimpleTable, Stat, StatusBadge, Tabs, btnCls, inputCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { ALERT_LABEL } from '@/lib/alert-labels';
@@ -15,6 +15,7 @@ import { NewSto } from './new-sto';
 import { StoSummary } from './summary';
 import { Dimensions } from './dimensions';
 import { ReturnSto } from './return-sto';
+import { StoList } from './sto-list';
 
 const one = (v: string | string[] | undefined) => { const x = Array.isArray(v) ? v[0] : v; return x && x.trim() ? x.trim() : undefined; };
 const STATUSES = BLINKIT_STATUSES;
@@ -22,7 +23,9 @@ const STATUSES = BLINKIT_STATUSES;
 export default async function BlinkitPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireAccess('blinkit', 'read');
   const sp = await searchParams;
-  const tab = ['sto', 'summary', 'dimensions', 'alerts', 'warehouse'].includes(one(sp.tab) ?? '') ? one(sp.tab)! : 'sto';
+  const tab = ['stos', 'sto', 'summary', 'dimensions', 'alerts', 'warehouse'].includes(one(sp.tab) ?? '') ? one(sp.tab)! : 'stos';
+  const byLine = tab === 'sto';   // one row per STO line (the old list); the default view is one row per STO
+  const stoView = tab === 'stos' || byLine;
   const canWrite = can(user, 'blinkit', 'write');
   const filters = lineFiltersFromParams(k => (Array.isArray(sp[k]) ? (sp[k] as string[]).join(',') : one(sp[k])));
   // every filter that is set, as URL parameters (used for paging links and the Excel export)
@@ -38,17 +41,18 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
   // A read-only page: every query is started together and the page waits for the slowest one, not for the sum of them all.
   const rx = readTx();
   const settingsP = tab === 'alerts' || tab === 'warehouse' ? loadSettings(rx) : Promise.resolve(DEFAULT_SETTINGS);   // the other tabs never read settings
-  const [settings, counts, whs, facets, stos, dispatchable, summary, dims, alerts, flows] = await Promise.all([
+  const [settings, counts, whs, facets, stoRows, stos, dispatchable, summary, dims, alerts, flows] = await Promise.all([
     settingsP,
     blinkitCounts(rx), blinkitWarehouses(rx), blinkitFacets(rx),
-    tab === 'sto' ? listStoLines(rx, filters, page, 50) : Promise.resolve(null),
+    tab === 'stos' ? listStos(rx, filters, page, 50) : Promise.resolve(null),
+    byLine ? listStoLines(rx, filters, page, 50) : Promise.resolve(null),
     tab === 'summary' ? stosWithDispatches(rx, basis) : Promise.resolve([]),
     tab === 'summary' && sto ? stoSummary(rx, sto, basis) : Promise.resolve(null),
     tab === 'dimensions' || tab === 'summary' ? listDimensions(rx) : Promise.resolve([]),
     tab === 'alerts' ? settingsP.then(s => blinkitAlerts(rx, s, t)) : Promise.resolve(null),
     tab === 'warehouse' ? settingsP.then(s => warehouseFlows(rx, { warehouseId: filters.warehouseId, q: filters.q }, s.blinkit.staleAfterDays, t)) : Promise.resolve(null),
   ]);
-  const d = { settings, counts, whs, facets, stos, alerts, flows, dispatchable, summary, dims };
+  const d = { settings, counts, whs, facets, stoRows, stos, alerts, flows, dispatchable, summary, dims };
   const qs = (over: Record<string, string | number | undefined>) => { const p = new URLSearchParams(); const all: Record<string, string | number | undefined> = { tab, ...FILTER_PARAMS, ...over }; for (const [k, v] of Object.entries(all)) if (v !== undefined && v !== '') p.set(k, String(v)); return '/blinkit?' + p.toString(); };
   const c = d.counts;
   const SEV_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 };
@@ -57,28 +61,28 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
   return (
     <>
       <PageHeader title="Blinkit Management" sub={`Stock transfer orders (STO) to Blinkit warehouses · ${fmt(c.stos)} STOs · ${fmt(c.lines)} lines`}
-        actions={<DownloadLink className={btnCls()} href={`/api/export/blinkit-sto${tab === 'sto' ? '?' + new URLSearchParams(Object.entries(FILTER_PARAMS).filter(([, v]) => v) as [string, string][]).toString() : ''}`}>Export Excel{tab === 'sto' && (filters.q || advancedOn || filters.status || filters.warehouseId || filters.priority || filters.from || filters.to) ? ' (filtered)' : ''}</DownloadLink>} />
+        actions={<DownloadLink className={btnCls()} href={`/api/export/blinkit-sto${stoView ? '?' + new URLSearchParams(Object.entries(FILTER_PARAMS).filter(([, v]) => v) as [string, string][]).toString() : ''}`}>Export Excel{stoView && (filters.q || advancedOn || filters.status || filters.warehouseId || filters.priority || filters.from || filters.to) ? ' (filtered)' : ''}</DownloadLink>} />
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Stat label="Required / planned" value={fmt(c.planned)} href={qs({ tab: 'sto', status: 'planned', page: undefined })} sub={c.blank ? `${c.blank} with blank status` : undefined} />
-        <Stat label="Dispatched" value={fmt(c.dispatched)} href={qs({ tab: 'sto', status: 'dispatched', page: undefined })} />
-        <Stat label="Delivered" value={fmt(c.delivered)} href={qs({ tab: 'sto', status: 'delivered', page: undefined })} />
-        <Stat label="Appointment expired" value={fmt(c.expired)} href={qs({ tab: 'sto', status: 'expired', page: undefined })} />
-        <Stat label="Cancelled" value={fmt(c.cancelled)} href={qs({ tab: 'sto', status: 'cancelled', page: undefined })} />
-        <Stat label="Needs review" value={fmt(c.review)} tone={c.review ? 'amber' : undefined} href={qs({ tab: 'sto', status: 'needs_review', page: undefined })} />
+        <Stat label="Required / planned" value={fmt(c.planned)} href={qs({ tab: 'stos', status: 'planned', page: undefined })} sub={c.blank ? `${c.blank} with blank status` : undefined} />
+        <Stat label="Dispatched" value={fmt(c.dispatched)} href={qs({ tab: 'stos', status: 'dispatched', page: undefined })} />
+        <Stat label="Delivered" value={fmt(c.delivered)} href={qs({ tab: 'stos', status: 'delivered', page: undefined })} />
+        <Stat label="Appointment expired" value={fmt(c.expired)} href={qs({ tab: 'stos', status: 'expired', page: undefined })} />
+        <Stat label="Cancelled" value={fmt(c.cancelled)} href={qs({ tab: 'stos', status: 'cancelled', page: undefined })} />
+        <Stat label="Needs review" value={fmt(c.review)} tone={c.review ? 'amber' : undefined} href={qs({ tab: 'stos', status: 'needs_review', page: undefined })} />
       </div>
-      <Tabs active={tab} tabs={[{ id: 'sto', label: 'STO lines', href: '/blinkit' }, { id: 'summary', label: 'Dispatch summary', href: '/blinkit?tab=summary' }, { id: 'dimensions', label: 'Carton sizes (VM / DM)', href: '/blinkit?tab=dimensions' }, { id: 'alerts', label: 'Alerts', href: '/blinkit?tab=alerts' }, { id: 'warehouse', label: 'Warehouse flows', href: '/blinkit?tab=warehouse' }]} />
+      <Tabs active={tab} tabs={[{ id: 'stos', label: 'STOs', href: '/blinkit' }, { id: 'sto', label: 'STO lines', href: '/blinkit?tab=sto' }, { id: 'summary', label: 'Took SS (VM / DM)', href: '/blinkit?tab=summary' }, { id: 'dimensions', label: 'Carton sizes (VM / DM)', href: '/blinkit?tab=dimensions' }, { id: 'alerts', label: 'Alerts', href: '/blinkit?tab=alerts' }, { id: 'warehouse', label: 'Warehouse flows', href: '/blinkit?tab=warehouse' }]} />
 
-      {(tab === 'sto' || tab === 'warehouse') && (
+      {(stoView || tab === 'warehouse') && (
         <form method="get" className="mb-3 flex flex-wrap items-end gap-2">
           <input type="hidden" name="tab" value={tab} />
           <input name="q" defaultValue={filters.q} placeholder="Search SKU, STO no., description, UPC…" className={`${inputCls} w-72`} />
           <select name="wh" defaultValue={filters.warehouseId ?? ''} className={inputCls}><option value="">All warehouses</option>{d.whs.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
-          {tab === 'sto' && <>
+          {stoView && <>
             <select name="status" defaultValue={filters.status ?? ''} className={inputCls}><option value="">All statuses</option>{STATUSES.map(s => <option key={s} value={s}>{s.replace('_', ' ')}</option>)}</select>
             <select name="priority" defaultValue={filters.priority ?? ''} className={inputCls}><option value="">All priorities</option>{d.facets.priorities.map(p => <option key={p}>{p}</option>)}</select>
             <label className="flex items-center gap-1 text-xs text-muted">STO date from <input type="date" name="from" defaultValue={filters.from} className={inputCls} /></label>
             <label className="flex items-center gap-1 text-xs text-muted">to <input type="date" name="to" defaultValue={filters.to} className={inputCls} /></label></>}
-          {tab === 'sto' && (
+          {stoView && (
             <details className="basis-full rounded-md border border-border bg-white px-3 py-2 text-sm" open={advancedOn}>
               <summary className="cursor-pointer text-xs font-medium text-muted">More filters{advancedOn ? ' (active)' : ''}</summary>
               <div className="mt-2 flex flex-wrap items-end gap-3">
@@ -101,13 +105,21 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         </form>
       )}
 
-      {tab === 'sto' && canWrite && <><NewSto warehouses={d.whs} priorities={d.facets.priorities} /><ReturnSto /></>}
+      {stoView && canWrite && <><NewSto warehouses={d.whs} priorities={d.facets.priorities} /><ReturnSto /></>}
 
       {tab === 'summary' && <StoSummary key={`${basis}|${sto ?? ''}`} options={d.dispatchable} selected={sto ?? ''} basis={basis} data={d.summary} sizes={d.dims.map(x => ({ sku: x.sku, boxQty: x.boxQty, l: x.l, b: x.b, h: x.h, w: x.w }))} />}
 
       {tab === 'dimensions' && <Dimensions rows={d.dims} canWrite={canWrite} prefillSku={one(sp.sku)} />}
 
-      {tab === 'sto' && d.stos && (
+      {tab === 'stos' && d.stoRows && (
+        <div className="rounded-lg border border-border bg-panel">
+          <p className="border-b border-border px-3 py-2 text-xs text-muted">One row per STO. <b>Click an STO</b> to open it: dispatch, deliver, cancel, edit, delete, short quantity and the VM / DM sheet are all inside.</p>
+          <StoList rows={d.stoRows.rows} canWrite={canWrite} openRo={sto} />
+          <Pager page={page} pages={d.stoRows.pages} total={d.stoRows.total} makeHref={p => qs({ page: p })} />
+        </div>
+      )}
+
+      {byLine && d.stos && (
         <div className="rounded-lg border border-border bg-panel">
           <SimpleTable head={[{ label: 'Created' }, { label: 'Expected' }, { label: 'Warehouse' }, { label: 'SKU' }, { label: 'STO no.' }, { label: 'Item code' }, { label: 'Qty', num: true }, { label: 'Dispatched', num: true }, { label: 'Received', num: true }, { label: 'Short (dispatch)', num: true }, { label: 'Short (delivery)', num: true }, { label: 'Landing rate', num: true }, { label: 'Status' }, { label: 'Priority' }, { label: 'Appt. expiry' }, { label: 'Dispatched on' }, { label: 'Delivered on' }, ...(canWrite ? [{ label: '' }] : [])]}
             empty={d.stos.rows.length ? undefined : 'No STO lines match these filters.'}>

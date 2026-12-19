@@ -456,3 +456,90 @@ export async function stoSummary(tx: Tx, ro: string, basis: SummaryBasis = 'disp
   if (!header.length) return null;
   return { ro, warehouse: header[0].warehouse, lines: lines.map((r: any) => ({ sku: r.sku, qty: r.qty, short: r.short, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w })) };
 }
+
+// ---------------------------------------------------------------- one row per STO, and everything you can do to a whole STO
+
+export interface StoRow {
+  ro: string; warehouse: string | null; created: string | null; expected: string | null; expiry: string | null; priority: string | null;
+  lines: number; required: number; dispatched: number; received: number; shortDispatch: number; shortReceipt: number;
+  by: { planned: number; dispatched: number; delivered: number; cancelled: number; expired: number; needs_review: number };
+}
+
+/** The STOs that have at least one line matching the filters — with the totals of ALL their lines. Same filters as the line list. */
+export async function listStos(tx: Tx, f: LineFilters, page: number, pageSize = 50) {
+  const w = where(f);
+  const has = `exists (select 1 from blinkit_sto_items i left join products p on p.id = i.product_id where i.sto_id = s.id and ${w.sql})`;
+  const [[{ n }], rows] = await Promise.all([
+    tx.query<{ n: number }>(`select count(*)::int n from blinkit_stos s where ${has}`, w.p),
+    tx.query<any>(`
+      select s.ro_number ro, wh.name warehouse, s.created_date::text created, s.expected_date::text expected, s.appointment_expiry::text expiry, s.priority,
+             a.lines, a.required, a.dispatched, a.received, a.short_d, a.short_r, a.n_planned, a.n_dispatched, a.n_delivered, a.n_cancelled, a.n_expired, a.n_review
+        from blinkit_stos s left join warehouses wh on wh.id = s.warehouse_id
+        join lateral (select count(*)::int lines,
+               coalesce(sum(i.qty_required) filter (where i.status <> 'cancelled'), 0)::int required, coalesce(sum(i.qty_dispatched) filter (where i.status <> 'cancelled'), 0)::int dispatched,
+               coalesce(sum(i.qty_received) filter (where i.status = 'delivered'), 0)::int received,
+               coalesce(sum(i.short_dispatch) filter (where i.status <> 'cancelled'), 0)::int short_d, coalesce(sum(i.short_receipt) filter (where i.status = 'delivered'), 0)::int short_r,
+               count(*) filter (where i.status = 'planned')::int n_planned, count(*) filter (where i.status = 'dispatched')::int n_dispatched, count(*) filter (where i.status = 'delivered')::int n_delivered,
+               count(*) filter (where i.status = 'cancelled')::int n_cancelled, count(*) filter (where i.status = 'expired')::int n_expired, count(*) filter (where i.status = 'needs_review')::int n_review
+          from blinkit_sto_items i where i.sto_id = s.id) a on true
+       where ${has} order by s.created_date desc nulls last, s.ro_number desc limit ${pageSize} offset ${(Math.max(1, page) - 1) * pageSize}`, w.p),
+  ]);
+  const list: StoRow[] = rows.map((r: any) => ({ ro: r.ro, warehouse: r.warehouse, created: r.created, expected: r.expected, expiry: r.expiry, priority: r.priority, lines: r.lines, required: r.required, dispatched: r.dispatched, received: r.received,
+    shortDispatch: r.short_d, shortReceipt: r.short_r, by: { planned: r.n_planned, dispatched: r.n_dispatched, delivered: r.n_delivered, cancelled: r.n_cancelled, expired: r.n_expired, needs_review: r.n_review } }));
+  return { rows: list, total: n, pages: Math.max(1, Math.ceil(n / pageSize)) };
+}
+
+export interface StoLineDetail {
+  id: string; sku: string; itemCode: string | null; description: string | null; status: string; required: number; dispatched: number; received: number; shortDispatch: number; shortReceipt: number;
+  dispatchDate: string | null; deliveredDate: string | null; cancelledDate: string | null; created: string | null; expected: string | null; expiry: string | null;
+  boxQty: number; l: number | null; b: number | null; h: number | null; w: number | null; deletable: boolean;
+}
+/** One STO with all its lines (and each SKU's carton size, for the VM / DM figures). Loaded when the STO is opened, not with the list. */
+export async function stoDetail(tx: Tx, ro: string): Promise<{ ro: string; warehouse: string | null; created: string | null; expected: string | null; expiry: string | null; priority: string | null; lines: StoLineDetail[] } | null> {
+  const [h] = await tx.query<any>(`select s.id, wh.name warehouse, s.created_date::text created, s.expected_date::text expected, s.appointment_expiry::text expiry, s.priority from blinkit_stos s left join warehouses wh on wh.id = s.warehouse_id where s.ro_number = $1`, [ro]);
+  if (!h) return null;
+  const rows = await tx.query<any>(`
+    select i.id, coalesce(p.display_sku, i.line_key) sku, i.item_code, i.description, i.status, i.qty_required, i.qty_dispatched, i.qty_received, i.short_dispatch, i.short_receipt,
+           i.dispatch_date::text dd, i.delivered_date::text vd, i.cancelled_date::text cd, coalesce(p.box_qty, 1) box_qty, p.box_l::float l, p.box_b::float b, p.box_h::float h, p.box_weight::float w,
+           (select count(*)::int from inventory_transactions t where t.ref_type = 'blinkit_item' and t.ref_id = i.id::text) ledger
+      from blinkit_sto_items i left join products p on p.id = i.product_id where i.sto_id = $1::uuid order by coalesce(p.display_sku, i.line_key)`, [h.id]);
+  return { ro, warehouse: h.warehouse, created: h.created, expected: h.expected, expiry: h.expiry, priority: h.priority,
+    lines: rows.map((r: any) => ({ id: r.id, sku: r.sku, itemCode: r.item_code, description: r.description, status: r.status, required: r.qty_required, dispatched: r.qty_dispatched, received: r.qty_received, shortDispatch: r.short_dispatch, shortReceipt: r.short_receipt,
+      dispatchDate: r.dd, deliveredDate: r.vd, cancelledDate: r.cd, created: h.created, expected: h.expected, expiry: h.expiry, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w,
+      deletable: ['planned', 'needs_review'].includes(r.status) && r.qty_dispatched === 0 && r.ledger === 0 })) };
+}
+
+async function stoLineIds(tx: Tx, ro: string, ids: string[]) {
+  const have = await tx.query<{ id: string }>(`select i.id from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = $1 and i.id = any($2::uuid[])`, [ro, ids]);
+  if (have.length !== new Set(ids).size) throw new Error('A line does not belong to this STO — reload and try again');
+}
+
+/**
+ * Dispatch (or deliver) several lines of one STO in one go, each with its own quantity — a smaller number than required (or dispatched) is recorded as SHORT.
+ * Everything is one transaction: if any line is refused, none of them is changed.
+ */
+export async function moveStoLines(tx: Tx, actor: string, ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null, now: string = today()) {
+  if (!items.length) throw new Error(`Select at least one line to mark ${to}`);
+  if (items.length > 500) throw new Error('Too many lines');
+  await stoLineIds(tx, ro, items.map(i => i.id));
+  for (const it of items) await setBlinkitLineStatus(tx, actor, it.id, to, { qty: it.qty, date, today: now });
+  return { moved: items.length, units: items.reduce((s, i) => s + i.qty, 0) };
+}
+
+/** Cancels every line of the STO that can still be cancelled (planned, dispatched, expired, to review). Dispatched lines put their stock back. Delivered / already cancelled lines stay. */
+export async function cancelSto(tx: Tx, actor: string, ro: string, reason: string | null, date: string | null, now: string = today()) {
+  const lines = await tx.query<{ id: string; status: string }>(`select i.id, i.status from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = $1 order by i.id`, [ro]);
+  if (!lines.length) throw new Error(`STO ${ro} not found`);
+  const open = lines.filter(l => ['planned', 'dispatched', 'expired', 'needs_review'].includes(l.status));
+  if (!open.length) throw new Error(`STO ${ro} has no line left to cancel (its lines are: ${[...new Set(lines.map(l => l.status))].join(', ')})`);
+  for (const l of open) await setBlinkitLineStatus(tx, actor, l.id, 'cancelled', { reason, date, today: now });
+  return { cancelled: open.length, kept: lines.length - open.length };
+}
+
+/** Deletes a whole STO — only when none of its lines has left the factory (otherwise cancel it). The audit log keeps every deleted line. */
+export async function deleteSto(tx: Tx, actor: string, ro: string) {
+  const lines = await tx.query<{ id: string }>(`select i.id from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = $1`, [ro]);
+  if (!lines.length) throw new Error(`STO ${ro} not found`);
+  for (const l of lines) await deleteStoLine(tx, actor, l.id);
+  return { deleted: lines.length };
+}

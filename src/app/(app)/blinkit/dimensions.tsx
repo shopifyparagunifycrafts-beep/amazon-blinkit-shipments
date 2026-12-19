@@ -7,6 +7,7 @@ import { fmt } from '@/lib/cn';
 import { dmPerUnit, hasSize, vmPerUnit } from '@/lib/engine/dimensions';
 import type { DimRow } from '@/lib/services/blinkit-dims';
 import { removeDimensionAction, saveDimensionAction } from './actions';
+import { DimensionImport } from './dimension-import';
 
 interface Form { sku: string; l: string; b: string; h: string; w: string; boxQty: string; create: boolean; name: string }
 const BLANK: Form = { sku: '', l: '', b: '', h: '', w: '', boxQty: '', create: false, name: '' };
@@ -70,6 +71,7 @@ export function Dimensions({ rows, canWrite, prefillSku }: { rows: DimRow[]; can
   return (
     <>
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
+      {canWrite && <DimensionImport />}
       {counts.todo > 0 && <Notice tone="amber"><b>{counts.todo}</b> SKUs have no complete carton size / weight, so their VM / DM are short in the Dispatch summary. Filter “Status” to see them and press Edit to fill them in.</Notice>}
 
       {canWrite && open && (
