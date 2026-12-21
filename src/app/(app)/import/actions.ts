@@ -8,6 +8,7 @@ import { parseBlinkitWorkbook } from '@/lib/import/blinkit';
 import { commitAmazon, commitBlinkit } from '@/lib/services/import-commit';
 import { buildPreview, detectKind, toMappings, type MappingOverrides, type PreviewResult } from '@/lib/services/import-preview';
 import { today } from '@/lib/cn';
+import { commitPaste, previewPaste, type PastePreview } from '@/lib/services/import-paste';
 
 const MAX = 30 * 1024 * 1024;
 
@@ -58,6 +59,38 @@ export async function commitImportAction(fd: FormData) {
     });
     for (const p of ['/', '/amazon', '/blinkit', '/planning', '/import', '/sku-master', '/warehouse', '/inward']) revalidatePath(p);
     return { ...r, kind };
+  });
+}
+
+const PASTE_MAX = 12 * 1024 * 1024;
+function readPaste(fd: FormData) {
+  const text = String(fd.get('text') ?? '');
+  if (!text.trim()) throw new Error('Paste the Blinkit rows first');
+  if (text.length > PASTE_MAX) throw new Error('The pasted text is too large');
+  const exclude = String(fd.get('exclude') ?? '').split(/[\s,;]+/).filter(s => /^\d{6,}$/.test(s));
+  return { text, exclude, sha: sha256(Buffer.from(text)) };
+}
+
+/** Pasted Blinkit rows, step 1: read and compare with what is in the app. Changes nothing. */
+export async function previewPasteAction(fd: FormData) {
+  return guarded<PastePreview & { sha256: string }>(async () => {
+    await requireAccess('import', 'write');
+    const { text, exclude, sha } = readPaste(fd);
+    const out = await getDb().tx(null, tx => previewPaste(tx, text, exclude));
+    return { ...out, sha256: sha };
+  });
+}
+
+/** Step 2: apply. Lines only move forward (required → dispatched / cancelled …); anything already further on, or returned by a person, is left alone. */
+export async function commitPasteAction(fd: FormData) {
+  return guarded<{ batchId: string; summary: Record<string, number> }>(async () => {
+    const u = await requireAccess('import', 'write');
+    if (fd.get('confirm') !== 'yes') throw new Error('Tick the confirmation box to apply');
+    const { text, exclude, sha } = readPaste(fd);
+    if (fd.get('expectedSha') !== sha) throw new Error('The pasted text differs from the one you previewed. Preview it again.');
+    const r = await getDb().tx(u.id, tx => commitPaste(tx, text, exclude, { actor: u.id, sha256: sha, snapshotDate: today() }));
+    for (const p of ['/', '/blinkit', '/planning', '/import', '/warehouse']) revalidatePath(p);
+    return { batchId: r.batchId, summary: { ...r.summary, lines_left_alone_returned: r.skippedReturned, lines_left_alone_excluded: r.excluded } };
   });
 }
 

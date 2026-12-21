@@ -4,6 +4,7 @@ import { can } from '@/lib/auth/permissions';
 import { Badge, Card, Notice, PageHeader, SimpleTable } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { Importer } from './importer';
+import { PasteStatus } from './paste-status';
 import { ResolveRow } from './mapping-queue';
 
 export const maxDuration = 300;   // large workbooks: allow the confirm step time to finish on serverless hosts
@@ -29,7 +30,7 @@ export default async function ImportCenter({ searchParams }: { searchParams: Pro
   return (
     <>
       <PageHeader title="Import Center" sub="Bring in the Amazon and Blinkit workbooks safely: read, preview, check, then confirm" />
-      {canWrite ? <Importer /> : <Notice tone="blue">You can review import history but importing requires write access to the Import Center.</Notice>}
+      {canWrite ? <><PasteStatus /><Importer /></> :<Notice tone="blue">You can review import history but importing requires write access to the Import Center.</Notice>}
 
       {data.batch && (
         <Card className="mt-6" title={`Batch ${data.batch.id.slice(0, 8)} — ${data.batch.source_file}`}>

@@ -17,7 +17,7 @@ export interface CommitOptions {
 export const FACTORY_CODE = 'FACTORY';
 
 /** Statuses only move forward. A conflict flag is only ever set on first insert; people resolve it. */
-function advances(from: LineStatus, to: LineStatus): boolean {
+export function advances(from: LineStatus, to: LineStatus): boolean {
   if (to === 'needs_review' || from === 'needs_review') return false;
   return STATUS_RANK[to] > STATUS_RANK[from];
 }

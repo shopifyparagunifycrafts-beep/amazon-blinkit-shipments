@@ -1,0 +1,77 @@
+import * as XLSX from 'xlsx';
+import type { Tx } from '../db/types';
+import type { LineStatus } from '../engine/normalize';
+import { parseBlinkitWorkbook, type ParsedBlinkit } from '../import/blinkit';
+import { buildPasteWorkbook, pasteRows, type IdRow } from '../import/paste';
+import { advances, commitBlinkit, summarizeIssues } from './import-commit';
+import { ISSUE_LABEL } from './import-preview';
+
+export interface PastePreview {
+  rows: number; skippedRows: number;
+  stats: Record<string, number>;
+  /** what applying the paste would do to the lines that already exist */
+  diff: { newLines: number; advance: Record<string, number>; unchanged: number; skippedReturned: number; excluded: number; unmapped: number };
+  skippedReturnedStos: string[];
+  issues: { severity: string; code: string; label: string; count: number }[];
+  issueSamples: { severity: string; code: string; row?: number; message: string }[];
+  blocking: string[];
+}
+
+async function knownIds(tx: Tx): Promise<IdRow[]> {
+  const r = await tx.query<{ sku: string; kind: string | null; value: string | null }>(
+    `select p.display_sku sku, i.kind::text kind, i.value from products p
+     left join sku_identifiers i on i.product_id = p.id and i.kind in ('upc', 'item_code')
+     where p.sold_on_blinkit`);
+  return r.map(x => ({ sku: x.sku, upc: x.kind === 'upc' ? x.value : null, itemCode: x.kind === 'item_code' ? x.value : null }));
+}
+
+/** Lines a person has already sent back (dispatched / cancelled → planned) are never moved forward again by a paste. */
+async function classify(tx: Tx, parsed: ParsedBlinkit, exclude: Set<string>) {
+  const ros = [...new Set(parsed.lines.map(l => l.ro))];
+  const ex = ros.length ? await tx.query<{ ro: string; line_key: string; status: LineStatus; returned: boolean }>(
+    `select s.ro_number ro, i.line_key, i.status, exists (select 1 from shipment_status_history h where h.entity_type = 'blinkit_item' and h.entity_id = i.id
+        and h.from_status in ('dispatched', 'delivered', 'cancelled') and h.to_status = 'planned') returned
+     from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = any($1::text[])`, [ros]) : [];
+  const map = new Map(ex.map(e => [e.ro + '|' + e.line_key, e]));
+  const keep: ParsedBlinkit['lines'] = [];
+  const diff: PastePreview['diff'] = { newLines: 0, advance: {}, unchanged: 0, skippedReturned: 0, excluded: 0, unmapped: 0 };
+  const returnedStos = new Set<string>();
+  for (const l of parsed.lines) {
+    if (exclude.has(l.ro)) { diff.excluded++; continue; }
+    const e = map.get(l.ro + '|' + l.lineKey);
+    if (!l.sku) diff.unmapped++;
+    if (!e) { diff.newLines++; keep.push(l); continue; }
+    if (e.returned && advances(e.status, l.status)) { diff.skippedReturned++; returnedStos.add(l.ro); continue; }
+    if (advances(e.status, l.status)) { const k = `${e.status} → ${l.status}`; diff.advance[k] = (diff.advance[k] ?? 0) + 1; keep.push(l); } else diff.unchanged++;
+  }
+  return { keep, diff, returnedStos: [...returnedStos] };
+}
+
+async function prepare(tx: Tx, text: string, excludeRos: string[]) {
+  const { rows, skipped } = pasteRows(text);
+  if (!rows.length) throw new Error('No STO rows found in the pasted text. Copy the table rows (with the STO number column) and paste them again.');
+  const wb: XLSX.WorkBook = buildPasteWorkbook(rows, await knownIds(tx));
+  const parsed = parseBlinkitWorkbook(wb);
+  const c = await classify(tx, parsed, new Set(excludeRos.map(s => s.trim()).filter(Boolean)));
+  return { parsed, rows: rows.length, skipped, ...c };
+}
+
+export async function previewPaste(tx: Tx, text: string, excludeRos: string[]): Promise<PastePreview> {
+  const p = await prepare(tx, text, excludeRos);
+  const by = new Map<string, { severity: string; code: string; count: number }>();
+  for (const i of p.parsed.issues) { if (i.code === 'missing_sheet') continue; const k = i.severity + ':' + i.code; const e = by.get(k) ?? { severity: i.severity, code: i.code, count: 0 }; e.count++; by.set(k, e); }
+  const order: Record<string, number> = { error: 0, warning: 1, info: 2 };
+  return {
+    rows: p.rows, skippedRows: p.skipped, stats: p.parsed.stats, diff: p.diff, skippedReturnedStos: p.returnedStos,
+    issues: [...by.values()].map(x => ({ ...x, label: ISSUE_LABEL[x.code] ?? x.code })).sort((a, b) => order[a.severity] - order[b.severity] || b.count - a.count),
+    issueSamples: p.parsed.issues.filter(i => i.code !== 'missing_sheet' && i.severity !== 'info').sort((a, b) => order[a.severity] - order[b.severity]).slice(0, 60).map(i => ({ severity: i.severity, code: i.code, row: i.row, message: i.message })),
+    blocking: [],
+  };
+}
+
+export async function commitPaste(tx: Tx, text: string, excludeRos: string[], o: { actor: string | null; sha256: string; snapshotDate: string }) {
+  const p = await prepare(tx, text, excludeRos);
+  p.parsed.lines = p.keep;                      // only lines that are new or move forward; returned / excluded ones stay exactly as they are
+  const r = await commitBlinkit(tx, p.parsed, { actor: o.actor, fileName: 'Pasted Blinkit status sheet', fileSha256: o.sha256, snapshotDate: o.snapshotDate, fgAsOpeningBalance: false });
+  return { ...r, skippedReturned: p.diff.skippedReturned, excluded: p.diff.excluded, issues: summarizeIssues(p.parsed.issues) };
+}
