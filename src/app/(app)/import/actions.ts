@@ -88,7 +88,7 @@ export async function commitPasteAction(fd: FormData) {
     if (fd.get('confirm') !== 'yes') throw new Error('Tick the confirmation box to apply');
     const { text, exclude, sha } = readPaste(fd);
     if (fd.get('expectedSha') !== sha) throw new Error('The pasted text differs from the one you previewed. Preview it again.');
-    const r = await getDb().tx(u.id, tx => commitPaste(tx, text, exclude, { actor: u.id, sha256: sha, snapshotDate: today(), fixDates: fd.get('fixDates') === 'yes' }));
+    const r = await getDb().tx(u.id, tx => commitPaste(tx, text, exclude, { actor: u.id, sha256: sha, snapshotDate: today(), fixDates: fd.get('fixDates') === 'yes', redispatch: fd.get('redispatch') === 'yes' }));
     for (const p of ['/', '/blinkit', '/planning', '/import', '/warehouse']) revalidatePath(p);
     return { batchId: r.batchId, summary: { ...r.summary, lines_left_alone_returned: r.skippedReturned, lines_left_alone_excluded: r.excluded, dispatch_dates_corrected: r.datesFixed } };
   });

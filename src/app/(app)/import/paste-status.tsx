@@ -19,6 +19,7 @@ export function PasteStatus() {
   const [done, setDone] = useState<Record<string, number> | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [fixDates, setFixDates] = useState(false);
+  const [redispatch, setRedispatch] = useState(false);
 
   const form = (extra: Record<string, string> = {}) => { const fd = new FormData(); fd.set('text', text); fd.set('exclude', exclude); for (const [k, v] of Object.entries(extra)) fd.set(k, v); return fd; };
   const preview = () => start(async () => {
@@ -28,8 +29,10 @@ export function PasteStatus() {
   });
   const apply = () => start(async () => {
     if (!pv) return; setErr(null);
-    const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256, fixDates: fixDates ? 'yes' : 'no' }));
-    if (r.ok) { setDone(r.data.summary); setPv(null); setText(''); router.refresh(); } else setErr(r.error);
+    try {
+      const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256, fixDates: fixDates ? 'yes' : 'no', redispatch: redispatch ? 'yes' : 'no' }));
+      if (r.ok) { setDone(r.data.summary); setPv(null); setText(''); router.refresh(); } else setErr(r.error);
+    } catch { setErr('The server did not finish (timed out or lost connection), so nothing was saved. Please press Apply again.'); }
   });
 
   const adv = pv ? Object.entries(pv.diff.advance) : [];
@@ -63,6 +66,8 @@ export function PasteStatus() {
             {pv.diff.unmapped > 0 && <Stat label="No SKU mapping" v={pv.diff.unmapped} />}
           </div>
           {pv.skippedReturnedStos.length > 0 && <Notice tone="blue">Not touched because you sent them back earlier: {pv.skippedReturnedStos.slice(0, 20).join(', ')}{pv.skippedReturnedStos.length > 20 ? '…' : ''}</Notice>}
+          {pv.skippedReturnedStos.length > 0 && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={redispatch} onChange={e => setRedispatch(e.target.checked)} /><span>Dispatch those returned lines again as the sheet says ({fmt(pv.diff.skippedReturned)} lines).</span></label>}
+          {pv.diff.duplicates > 0 && <Notice tone="amber"><b>{fmt(pv.diff.duplicates)}</b> SKUs are on the same STO twice in the app. Open these STOs in Blinkit and delete the extra line: {pv.duplicateStos.slice(0, 30).join(', ')}{pv.duplicateStos.length > 30 ? '…' : ''}</Notice>}
           {pv.issues.length > 0 && (
             <details><summary className="cursor-pointer text-sm text-brand">Data checks ({pv.issues.reduce((a, i) => a + i.count, 0)} findings)</summary>
               <table className="mb-2 mt-2 w-full text-sm"><tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:py-1">

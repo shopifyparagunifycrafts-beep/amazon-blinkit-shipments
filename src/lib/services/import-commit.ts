@@ -246,11 +246,15 @@ export async function commitBlinkit(tx: Tx, parsed: ParsedBlinkit, o: CommitOpti
     from jsonb_to_recordset($1::jsonb) as x(id text, status text, qty_dispatched int, qty_received int, short_dispatch int, dispatch_date text, delivered_date text, cancelled_date text, cancel_reason text, source_hash text) where i.id = x.id::uuid`, updates);
   await bulk(tx, `insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source, batch_id)
     select 'blinkit_item', x.id::uuid, x."from", x.status, ${actorSql}, 'import', '${batchId}'::uuid from jsonb_to_recordset($1::jsonb) as x(id text, "from" text, status text)`, updates);
-  let posted = 0;
-  for (const u of updates) if (u.from === 'planned' && u.product_id && u.qty_dispatched > 0 && (u.status === 'dispatched' || u.status === 'delivered')) {
-    await postTxn(tx, { product: u.product_id, warehouse: factory, type: 'dispatch_out', qty: -u.qty_dispatched, occurred: new Date().toISOString(), refType: 'blinkit_item', refId: u.id, remarks: `Blinkit STO ${u.ro} dispatched (import)`, idem: 'bl-dispatch:' + u.id, actor: o.actor, allowNeg: true });
-    posted++;
-  }
+  // one statement per few hundred lines: a database round trip per line made a big import run past the server's time limit
+  const dispatches = updates.filter(u => u.from === 'planned' && u.product_id && u.qty_dispatched > 0 && (u.status === 'dispatched' || u.status === 'delivered'))
+    .map(u => ({ id: u.id, product: u.product_id, qty: u.qty_dispatched, remarks: `Blinkit STO ${u.ro} dispatched (import)` }));
+  // a line that was sent back and is dispatched again needs its own ledger key, or the stock would not move
+  await bulk(tx, `select post_inventory_txn(x.product::uuid, '${factory}'::uuid, 'dispatch_out'::txn_type, -x.qty, 0, now(), 'blinkit_item', x.id, x.remarks,
+      'bl-dispatch:' || x.id || coalesce(':' || nullif((select count(*) from shipment_status_history h where h.entity_type = 'blinkit_item' and h.entity_id = x.id::uuid
+        and h.from_status in ('dispatched', 'cancelled') and h.to_status = 'planned'), 0), ''), ${actorSql}, true)
+    from jsonb_to_recordset($1::jsonb) as x(id text, product text, qty int, remarks text)`, dispatches, 500);
+  const posted = dispatches.length;
   summary.lines_inserted = inserts.length; summary.lines_advanced = updates.length; summary.lines_unchanged = parsed.lines.length - inserts.length - updates.length; summary.ledger_dispatches_posted = posted;
 
   // FG opening balance (only where the ledger is empty for that SKU → re-import never double-counts)

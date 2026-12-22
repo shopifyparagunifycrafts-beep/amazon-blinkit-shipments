@@ -99,6 +99,15 @@ describe('paste: updating STO lines', () => {
     expect((await line('2273910022700', 'MIXED-1')).dt).toBe('2026-12-10');
   });
 
+  it('dispatches a returned line again only when asked, and takes the stock out again', async () => {
+    const before = await onHand('B-A');
+    const t1 = row({ date: '12/5/2026', sku: 'B-A', sto: RO2, qty: 50, status: 'Dispatched' });
+    expect((await db.tx(null, tx => previewPaste(tx, t1, []))).diff.skippedReturned).toBe(1);
+    await db.tx(ACTOR, tx => commitPaste(tx, t1, [], { actor: ACTOR, sha256: 'c'.repeat(64), snapshotDate: '2026-12-21', redispatch: true }));
+    expect((await line(RO2, 'B-A')).status).toBe('dispatched');
+    expect(await onHand('B-A')).toBe(before - 50);
+  });
+
   it('excluded STO numbers are never touched', async () => {
     const pv = await db.tx(null, tx => previewPaste(tx, text, [RO9]));
     expect(pv.diff.excluded).toBe(1);
