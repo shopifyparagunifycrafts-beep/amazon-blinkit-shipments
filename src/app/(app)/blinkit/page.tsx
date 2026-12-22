@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { readTx } from '@/lib/db';
+import { BulkDelivered } from '@/components/bulk-delivered';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
@@ -105,6 +106,7 @@ export default async function BlinkitPage({ searchParams }: { searchParams: Prom
         </form>
       )}
 
+      {stoView && canWrite && <BulkDelivered channel="blinkit" />}
       {stoView && canWrite && <><NewSto warehouses={d.whs} priorities={d.facets.priorities} /><ReturnSto /></>}
 
       {tab === 'summary' && <StoSummary key={`${basis}|${sto ?? ''}`} options={d.dispatchable} selected={sto ?? ''} basis={basis} data={d.summary} sizes={d.dims.map(x => ({ sku: x.sku, boxQty: x.boxQty, l: x.l, b: x.b, h: x.h, w: x.w }))} />}

@@ -8,6 +8,7 @@ import { fmt } from '@/lib/cn';
 import { PlanTable, type PlanRow } from './plan-table';
 import { LinesTable } from './lines-table';
 import { Restrictions } from './restrictions';
+import { BulkDelivered } from '@/components/bulk-delivered';
 import { channelRestrictions } from '@/lib/services/restrictions';
 import { FbaTable } from './fba-table';
 import { ShipmentTools } from './shipment-tools';
@@ -60,6 +61,7 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
           </Card>
         </>
       )}
+      {tab === 'shipments' && canWrite && <BulkDelivered channel="amazon" />}
       {tab === 'shipments' && canWrite && <ShipmentTools skus={data.skus} />}
       {tab === 'shipments' && <LinesTable rows={data.lines} canWrite={canWrite} initialStatus={one(sp.status)} initialQuery={q} />}
       {tab === 'fba' && <FbaTable rows={data.fba} />}
