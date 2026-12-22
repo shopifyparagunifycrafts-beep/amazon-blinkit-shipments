@@ -18,6 +18,7 @@ export function PasteStatus() {
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Record<string, number> | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [fixDates, setFixDates] = useState(false);
 
   const form = (extra: Record<string, string> = {}) => { const fd = new FormData(); fd.set('text', text); fd.set('exclude', exclude); for (const [k, v] of Object.entries(extra)) fd.set(k, v); return fd; };
   const preview = () => start(async () => {
@@ -27,7 +28,7 @@ export function PasteStatus() {
   });
   const apply = () => start(async () => {
     if (!pv) return; setErr(null);
-    const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256 }));
+    const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256, fixDates: fixDates ? 'yes' : 'no' }));
     if (r.ok) { setDone(r.data.summary); setPv(null); setText(''); router.refresh(); } else setErr(r.error);
   });
 
@@ -54,7 +55,9 @@ export function PasteStatus() {
             <Stat label="Rows read" v={pv.rows} />
             <Stat label="New lines to add" v={pv.diff.newLines} />
             {adv.map(([k, v]) => <Stat key={k} label={k.replace('needs_review', 'review')} v={v} strong />)}
-            <Stat label="Already up to date" v={pv.diff.unchanged} />
+            <Stat label="No change needed" v={pv.diff.unchanged} />
+            {pv.diff.alreadyFurther > 0 && <Stat label="Already further than the sheet" v={pv.diff.alreadyFurther} />}
+            {pv.diff.needsReview > 0 && <Stat label="Marked ‘needs review’ (fix by hand)" v={pv.diff.needsReview} />}
             <Stat label="Left alone (you returned them)" v={pv.diff.skippedReturned} />
             {pv.diff.excluded > 0 && <Stat label="Left alone (excluded STOs)" v={pv.diff.excluded} />}
             {pv.diff.unmapped > 0 && <Stat label="No SKU mapping" v={pv.diff.unmapped} />}
@@ -69,6 +72,7 @@ export function PasteStatus() {
                 {pv.issueSamples.map((i, n) => <tr key={n} className="border-t border-border/60"><td className="px-2 py-1">{i.row ?? ''}</td><td className="px-2 py-1">{i.message}</td></tr>)}
               </tbody></table></div>
             </details>)}
+          {pv.diff.dateDiffers > 0 && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={fixDates} onChange={e => setFixDates(e.target.checked)} /><span>{fmt(pv.diff.dateDiffers)} lines are already <b>Dispatched</b> but with a different dispatch date than the sheet — also correct those dates (nothing else on them changes).</span></label>}
           <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={confirm} onChange={e => setConfirm(e.target.checked)} /><span>I have checked the preview and want to apply these changes.</span></label>
           <button type="button" className={btnCls('danger')} disabled={pending || !confirm} onClick={apply}>{pending ? 'Applying…' : 'Apply changes'}</button>
         </div>

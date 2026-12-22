@@ -79,6 +79,26 @@ describe('paste: updating STO lines', () => {
     expect(await onHand('B-A')).toBe(200 - 45);
   });
 
+  it('updates a hand-made line whose SKU was typed in mixed case, and only fixes dates on request', async () => {
+    await db.query(`insert into products (sku, display_sku, name, box_qty, sold_on_blinkit) values ('MIXED-1','Mixed-1','m',10,true)`);
+    await db.tx(ACTOR, tx => createSto(tx, ACTOR, { ro: '2273910022700', warehouseId: wh, createdDate: '2026-12-01', items: [{ sku: 'MIXED-1', qty: 30 }] }));
+    expect((await db.query<any>(`select line_key from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = '2273910022700'`))[0].line_key).toBe('Mixed-1');
+    const t1 = row({ date: '12/8/2026', sku: 'MIXED-1', sto: '2273910022700', qty: 30, status: 'Dispatched' });
+    const pv = await db.tx(null, tx => previewPaste(tx, t1, []));
+    expect(pv.diff).toMatchObject({ newLines: 0, advance: { 'planned → dispatched': 1 } });
+    await db.tx(ACTOR, tx => commitPaste(tx, t1, [], { actor: ACTOR, sha256: 'z'.repeat(64), snapshotDate: '2026-12-21' }));
+    expect(await line('2273910022700', 'MIXED-1')).toMatchObject({ status: 'dispatched', dt: '2026-12-08' });
+    expect((await db.query<any>(`select count(*)::int n from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = '2273910022700'`))[0].n).toBe(1);
+
+    const t2 = row({ date: '12/10/2026', sku: 'MIXED-1', sto: '2273910022700', qty: 30, status: 'Dispatched' });
+    expect((await db.tx(null, tx => previewPaste(tx, t2, []))).diff.dateDiffers).toBe(1);
+    await db.tx(ACTOR, tx => commitPaste(tx, t2, [], { actor: ACTOR, sha256: 'a'.repeat(64), snapshotDate: '2026-12-21' }));
+    expect((await line('2273910022700', 'MIXED-1')).dt).toBe('2026-12-08');           // not changed without the tick
+    const r = await db.tx(ACTOR, tx => commitPaste(tx, t2, [], { actor: ACTOR, sha256: 'b'.repeat(64), snapshotDate: '2026-12-21', fixDates: true }));
+    expect(r.datesFixed).toBe(1);
+    expect((await line('2273910022700', 'MIXED-1')).dt).toBe('2026-12-10');
+  });
+
   it('excluded STO numbers are never touched', async () => {
     const pv = await db.tx(null, tx => previewPaste(tx, text, [RO9]));
     expect(pv.diff.excluded).toBe(1);

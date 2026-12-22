@@ -10,7 +10,7 @@ export interface PastePreview {
   rows: number; skippedRows: number;
   stats: Record<string, number>;
   /** what applying the paste would do to the lines that already exist */
-  diff: { newLines: number; advance: Record<string, number>; unchanged: number; skippedReturned: number; excluded: number; unmapped: number };
+  diff: { newLines: number; advance: Record<string, number>; unchanged: number; alreadyFurther: number; needsReview: number; dateDiffers: number; skippedReturned: number; excluded: number; unmapped: number };
   skippedReturnedStos: string[];
   issues: { severity: string; code: string; label: string; count: number }[];
   issueSamples: { severity: string; code: string; row?: number; message: string }[];
@@ -28,23 +28,30 @@ async function knownIds(tx: Tx): Promise<IdRow[]> {
 /** Lines a person has already sent back (dispatched / cancelled → planned) are never moved forward again by a paste. */
 async function classify(tx: Tx, parsed: ParsedBlinkit, exclude: Set<string>) {
   const ros = [...new Set(parsed.lines.map(l => l.ro))];
-  const ex = ros.length ? await tx.query<{ ro: string; line_key: string; status: LineStatus; returned: boolean }>(
-    `select s.ro_number ro, i.line_key, i.status, exists (select 1 from shipment_status_history h where h.entity_type = 'blinkit_item' and h.entity_id = i.id
+  const ex = ros.length ? await tx.query<{ ro: string; line_key: string; sku: string | null; status: LineStatus; returned: boolean; id: string; dispatch_date: string | null }>(
+    `select s.ro_number ro, i.line_key, p.sku, i.status, i.id, i.dispatch_date::text dispatch_date, exists (select 1 from shipment_status_history h where h.entity_type = 'blinkit_item' and h.entity_id = i.id
         and h.from_status in ('dispatched', 'delivered', 'cancelled') and h.to_status = 'planned') returned
-     from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id where s.ro_number = any($1::text[])`, [ros]) : [];
-  const map = new Map(ex.map(e => [e.ro + '|' + e.line_key, e]));
+     from blinkit_sto_items i join blinkit_stos s on s.id = i.sto_id left join products p on p.id = i.product_id where s.ro_number = any($1::text[])`, [ros]) : [];
+  // lines made by hand are keyed by the SKU as typed, imported ones by the upper-case SKU — match on the product too so neither is missed
+  const bySku = new Map(ex.filter(e => e.sku).map(e => [e.ro + '|' + e.sku, e]));
+  const byKey = new Map(ex.map(e => [e.ro + '|' + e.line_key, e]));
   const keep: ParsedBlinkit['lines'] = [];
-  const diff: PastePreview['diff'] = { newLines: 0, advance: {}, unchanged: 0, skippedReturned: 0, excluded: 0, unmapped: 0 };
+  const dateFix: { id: string; date: string }[] = [];
+  const diff: PastePreview['diff'] = { newLines: 0, advance: {}, unchanged: 0, alreadyFurther: 0, needsReview: 0, dateDiffers: 0, skippedReturned: 0, excluded: 0, unmapped: 0 };
   const returnedStos = new Set<string>();
   for (const l of parsed.lines) {
     if (exclude.has(l.ro)) { diff.excluded++; continue; }
-    const e = map.get(l.ro + '|' + l.lineKey);
+    const e = (l.sku ? bySku.get(l.ro + '|' + l.sku) : undefined) ?? byKey.get(l.ro + '|' + l.lineKey);
     if (!l.sku) diff.unmapped++;
     if (!e) { diff.newLines++; keep.push(l); continue; }
+    l.lineKey = e.line_key;                                   // update the line that is already there
     if (e.returned && advances(e.status, l.status)) { diff.skippedReturned++; returnedStos.add(l.ro); continue; }
-    if (advances(e.status, l.status)) { const k = `${e.status} → ${l.status}`; diff.advance[k] = (diff.advance[k] ?? 0) + 1; keep.push(l); } else diff.unchanged++;
+    if (advances(e.status, l.status)) { const k = `${e.status} → ${l.status}`; diff.advance[k] = (diff.advance[k] ?? 0) + 1; keep.push(l); continue; }
+    diff.unchanged++;
+    if (e.status === 'needs_review') diff.needsReview++; else if (e.status !== l.status) diff.alreadyFurther++;
+    if (e.status === l.status && l.status === 'dispatched' && l.dispatchDate && e.dispatch_date !== l.dispatchDate) { diff.dateDiffers++; dateFix.push({ id: e.id, date: l.dispatchDate }); }
   }
-  return { keep, diff, returnedStos: [...returnedStos] };
+  return { keep, diff, returnedStos: [...returnedStos], dateFix };
 }
 
 async function prepare(tx: Tx, text: string, excludeRos: string[]) {
@@ -69,9 +76,14 @@ export async function previewPaste(tx: Tx, text: string, excludeRos: string[]): 
   };
 }
 
-export async function commitPaste(tx: Tx, text: string, excludeRos: string[], o: { actor: string | null; sha256: string; snapshotDate: string }) {
+export async function commitPaste(tx: Tx, text: string, excludeRos: string[], o: { actor: string | null; sha256: string; snapshotDate: string; fixDates?: boolean }) {
   const p = await prepare(tx, text, excludeRos);
   p.parsed.lines = p.keep;                      // only lines that are new or move forward; returned / excluded ones stay exactly as they are
   const r = await commitBlinkit(tx, p.parsed, { actor: o.actor, fileName: 'Pasted Blinkit status sheet', fileSha256: o.sha256, snapshotDate: o.snapshotDate, fgAsOpeningBalance: false });
-  return { ...r, skippedReturned: p.diff.skippedReturned, excluded: p.diff.excluded, issues: summarizeIssues(p.parsed.issues) };
+  let datesFixed = 0;
+  if (o.fixDates && p.dateFix.length) {            // opt-in: lines already dispatched get the dispatch date from the sheet (nothing else on them changes)
+    const done = await tx.query(`update blinkit_sto_items i set dispatch_date = x.d::date from jsonb_to_recordset($1::jsonb) as x(id text, d text) where i.id = x.id::uuid and i.status = 'dispatched' returning 1`, [JSON.stringify(p.dateFix.map(f => ({ id: f.id, d: f.date })))]);
+    datesFixed = done.length;
+  }
+  return { ...r, datesFixed, skippedReturned: p.diff.skippedReturned, excluded: p.diff.excluded, issues: summarizeIssues(p.parsed.issues) };
 }
