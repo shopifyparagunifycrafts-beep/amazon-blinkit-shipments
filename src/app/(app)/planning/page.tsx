@@ -9,13 +9,16 @@ import { LiveTable, type LiveRow } from './live-table';
 import { DecisionTable } from './decision-table';
 import { FreezeButton } from './freeze-button';
 
-/** Why a SKU that sells on Amazon (or is restricted) shows no Amazon requirement. */
-function whyNoAmazon(r: PlanRow): string {
-  if (Math.round(r.amazonRequirement) > 0) return '';
-  const a = r.inputs.amazon;
-  if (a.restricted) return 'Restricted on Amazon';
+/** What the Amazon figure is made of — or, when it is 0, why. */
+function amazonNote(r: PlanRow): string {
+  const x = r.inputs.amazon, req = Math.round(r.amazonRequirement);
+  if (req > 0) {
+    const planned = Math.min(req, r.inputs.stock.amazonPlannedQty);
+    return planned ? [`${fmt(planned)} planned, not dispatched`, req > planned ? `${fmt(req - planned)} new` : ''].filter(Boolean).join(' + ') : '';
+  }
+  if (x.restricted) return 'Restricted on Amazon';
   if (r.sales7 + r.sales15 + r.sales30 === 0) return 'No Amazon sales data';
-  const parts = [a.fbaSellable ? `FBA ${fmt(a.fbaSellable)}` : '', a.inTransit ? `in transit ${fmt(a.inTransit)}` : '', a.planned ? `planned shipments ${fmt(a.planned)}` : ''].filter(Boolean);
+  const parts = [x.fbaSellable ? `FBA ${fmt(x.fbaSellable)}` : '', x.inTransit ? `in transit ${fmt(x.inTransit)}` : ''].filter(Boolean);
   return parts.length ? `Covered: ${parts.join(', ')}` : 'Sales too small for one box';
 }
 
@@ -45,7 +48,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
     .map(r => ({ id: r.productId, sku: r.sku, name: r.name, upc: r.upc, priority: r.priority, overstock: r.overstock, stockRecorded: r.stockRecorded, sourcing: r.inputs.product.sourcing,
       fg: r.fgStock, reserved: r.reservedStock, incoming: r.confirmedIncoming, netAvailable: r.netAvailable, amazon: Math.round(r.amazonRequirement), blinkit: Math.round(r.blinkitRequirement), other: Math.round(r.otherRequirement), gross: Math.round(r.grossRequirement),
       projected: Math.round(r.projectedDemand), safety: Math.round(r.safetyStock), netReq: Math.round(r.netRequirement), recommended: r.recommendedQty, purchase: r.recommendedPurchase, manufacture: r.recommendedManufacture,
-      velocity: r.dailyDemand, leadTime: r.leadTimeDays, amazonWhy: whyNoAmazon(r) }));
+      velocity: r.dailyDemand, leadTime: r.leadTimeDays, amazonWhy: amazonNote(r) }));
   const rec = live.filter(r => r.recommended > 0);
   const noStock = rec.filter(r => !r.stockRecorded).length;
   const s = data.plan?.settings;
@@ -81,7 +84,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
             <summary className="cursor-pointer font-medium">How the recommendation is calculated</summary>
             <ol className="mt-3 list-decimal space-y-1 pl-5 text-slate-700">
               <li><b>Net available</b> = factory finished goods − reserved + confirmed incoming (open manufacturing / purchase orders). Amazon FBA and Blinkit warehouse stock are <u>not</u> factory stock.</li>
-              <li><b>Immediate requirement</b> = Amazon replenishment (cover {s?.amazon.coverDays} days) + open Blinkit STO quantity not yet dispatched + any manual demand override.</li>
+              <li><b>Immediate requirement</b> = Amazon shipments planned but not dispatched + new Amazon replenishment (cover {s?.amazon.coverDays} days) + open Blinkit STO quantity not yet dispatched + any manual demand override.</li>
               <li><b>Projected demand</b> = immediate requirement + forecast demand over the horizon ({s?.planning.forecastDays} days + lead time) not already covered by channel stock or in-transit goods.</li>
               <li><b>Net requirement</b> = projected demand + safety stock − net available. <b>Recommended</b> = max(0, net requirement), raised to MOQ and rounded up to whole boxes.</li>
               <li>Daily velocity blends 7/15/30-day sales with weights {s?.velocity.w7} / {s?.velocity.w15} / {s?.velocity.w30}. Cancelled lines are never counted; delivered and dispatched lines are never counted twice.</li>

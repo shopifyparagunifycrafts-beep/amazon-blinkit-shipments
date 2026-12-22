@@ -45,11 +45,11 @@ describe.skipIf(!has)('purchase decision workflow on imported data', () => {
     expect(planTotal).toBe(Number(t.n));
   });
 
-  it('Amazon planned lines are reserved in factory stock (not counted twice)', async () => {
+  it('Amazon planned lines are part of the Amazon requirement (not reserved as well)', async () => {
     const { rows } = await db.tx(U, tx => computePlan(tx, ASOF));
     const withPlanned = rows.filter(r => r.inputs.amazon.plannedQty > 0);
     expect(withPlanned.length).toBeGreaterThan(0);
-    for (const r of withPlanned) expect(r.reservedStock).toBeGreaterThanOrEqual(r.inputs.amazon.plannedQty);
+    for (const r of withPlanned) { expect(r.amazonRequirement).toBeGreaterThanOrEqual(r.inputs.amazon.plannedQty); expect(r.reservedStock).toBe(r.inputs.stock.manualReserved); }
   });
 
   it('freezing a run is immutable; manual approval is stored beside, never over, the recommendation', async () => {

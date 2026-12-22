@@ -61,8 +61,8 @@ const ceilTo = (q: number, m: number) => (m > 1 ? Math.ceil(q / m - EPS) * m : M
  *  Recommended= max(0, NetReq), lifted to MOQ, rounded up to box multiple
  *
  * No double counting:
- *  • Amazon planned (undispatched) lines are netted out of Amazon demand AND held as reserved FG
- *    (they are supply already assigned, but the units are still in the factory until dispatch).
+ *  • Amazon planned (undispatched) lines are netted out of NEW Amazon replenishment and counted once as requirement
+ *    (the units are still in the factory and have to be dispatched), so they are not also held as reserved FG.
  *  • Dispatched / delivered lines have already left FG (ledger outward) so they appear in neither demand nor stock.
  *  • Cancelled lines appear nowhere.
  */
@@ -80,21 +80,26 @@ export function planSku(inp: PlanningInput, s: Settings): PlanningResult {
   t('Planning horizon (days)', 'max(forecast period, lead time)', horizon);
 
   // --- demand --------------------------------------------------------
-  const aImm = inp.amazon.restricted ? 0 : Math.max(0, inp.amazon.immediateRequirement);
+  // shipments planned but not dispatched still have to leave the factory, exactly like open Blinkit STO lines
+  const aPending = s.planning.countPendingAmazonAsReserved ? Math.max(0, inp.stock.amazonPlannedQty) : 0;
+  const aNew = inp.amazon.restricted ? 0 : Math.max(0, inp.amazon.immediateRequirement);
+  const aImm = aPending + aNew;
   const bImm = Math.max(0, inp.blinkit.openOutstanding);
   const oImm = Math.max(0, inp.other.fixedQty);
   const gross = aImm + bImm + oImm;
-  t('Amazon immediate requirement', `Amazon replenishment at ${s.amazon.coverDays}-day cover${inp.amazon.restricted ? ' (restricted → 0)' : ''}`, aImm);
+  t('Amazon planned, not dispatched', 'units on planned shipments that have not left yet', aPending);
+  t('Amazon new replenishment', `Amazon replenishment at ${s.amazon.coverDays}-day cover, after FBA, in transit and planned${inp.amazon.restricted ? ' (restricted → 0)' : ''}`, aNew);
+  t('Amazon immediate requirement', 'planned not dispatched + new replenishment', aImm);
   t('Blinkit immediate requirement', 'open STO lines: required − dispatched', bImm);
   t('Other channel requirement', 'manual override (fixed qty)', oImm);
   t('Total gross requirement', 'Amazon + Blinkit + other (immediate)', gross);
 
-  const aHorizon = inp.amazon.restricted ? 0
-    : Math.max(aImm, inp.amazon.dailyVelocity * horizon - inp.amazon.fbaSellable - inp.amazon.inTransit - inp.amazon.planned);
+  const aHorizon = aPending + (inp.amazon.restricted ? 0
+    : Math.max(aNew, inp.amazon.dailyVelocity * horizon - inp.amazon.fbaSellable - inp.amazon.inTransit - inp.amazon.planned));
   const bHorizon = Math.max(bImm, inp.blinkit.dailyVelocity * horizon - (s.blinkit.subtractInTransitFromForecast ? inp.blinkit.inTransit : 0));
   const oHorizon = oImm + inp.other.dailyRate * horizon;
   const projected = aHorizon + bHorizon + oHorizon;
-  t('Amazon demand over horizon', `max(immediate, velocity×${horizon} − FBA − in transit − planned)`, aHorizon);
+  t('Amazon demand over horizon', `planned not dispatched + max(new replenishment, velocity×${horizon} − FBA − in transit − planned)`, aHorizon);
   t('Blinkit demand over horizon', `max(immediate, velocity×${horizon}${s.blinkit.subtractInTransitFromForecast ? ' − in transit' : ''})`, bHorizon);
   t('Other channel demand over horizon', 'fixed + daily rate × horizon', oHorizon);
   t('Projected demand', 'sum of the three channel demands over the horizon', projected);
@@ -102,12 +107,12 @@ export function planSku(inp: PlanningInput, s: Settings): PlanningResult {
   const dailyDemand = (inp.amazon.restricted ? 0 : inp.amazon.dailyVelocity) + inp.blinkit.dailyVelocity + inp.other.dailyRate;
 
   // --- stock ---------------------------------------------------------
-  const reserved = inp.stock.manualReserved + (s.planning.countPendingAmazonAsReserved ? inp.stock.amazonPlannedQty : 0);
+  const reserved = inp.stock.manualReserved;   // Amazon planned units are counted in the requirement above, not reserved as well
   const available = inp.stock.fg - reserved;
   const incoming = Math.max(0, inp.incoming.openMo) + Math.max(0, inp.incoming.openPo);
   const netAvail = available + incoming;
   t('Finished goods stock', inp.stock.recorded ? 'factory warehouse on-hand (ledger)' : 'NO STOCK RECORD for this SKU — assumed 0, enter opening stock', inp.stock.fg);
-  t('Reserved stock', `manual reservations + Amazon planned shipments${s.planning.countPendingAmazonAsReserved ? '' : ' (not counted)'}`, reserved);
+  t('Reserved stock', 'manual reservations', reserved);
   t('Available stock', 'FG − reserved', available);
   t('Confirmed incoming', 'open manufacturing + purchase orders (ordered − received)', incoming);
   t('Net available stock', 'available + confirmed incoming', netAvail);
@@ -140,13 +145,14 @@ export function planSku(inp: PlanningInput, s: Settings): PlanningResult {
   const valuationNote = fallback == null ? 'no price data' : unit == null ? `fallback price used (no ${basis})` : basis === 'unit_cost' ? 'at unit cost' : `at ${basis.replace('_', ' ')} (not cost)`;
 
   // --- priority ------------------------------------------------------
-  const coverDays = dailyDemand > EPS ? netAvail / dailyDemand : null;
+  const free = netAvail - aPending;             // stock not already promised to a planned shipment
+  const coverDays = dailyDemand > EPS ? free / dailyDemand : null;
   let priority: Priority;
   if (rec <= 0) priority = 'No Action';
   else if (gross > netAvail + EPS || (coverDays !== null && coverDays < s.planning.criticalCoverDays)) priority = 'Critical';
   else if (coverDays !== null && coverDays < lead + s.planning.urgentBufferDays) priority = 'Urgent';
   else priority = 'Normal';
-  const overstock = netAvail > 0 && (dailyDemand <= EPS ? true : (coverDays as number) > s.planning.overstockDays);
+  const overstock = free > 0 && (dailyDemand <= EPS ? true : (coverDays as number) > s.planning.overstockDays);
   t('Priority', `Critical: immediate demand > net stock or cover < ${s.planning.criticalCoverDays}d; Urgent: cover < lead ${lead}d + ${s.planning.urgentBufferDays}d`, priority);
 
   return {

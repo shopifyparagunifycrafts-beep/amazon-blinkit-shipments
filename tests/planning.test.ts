@@ -34,15 +34,17 @@ describe('consolidated planning', () => {
     expect(planSku(i, S).recommendedQty).toBe(500);
     i.incoming.openMo = 500; expect(planSku(i, S).recommendedQty).toBe(0);
   });
-  it('Amazon planned shipments are netted from demand AND held as reserved FG (no double counting)', () => {
+  it('Amazon planned, not dispatched units show as requirement and are counted once', () => {
     const i = base();
     // velocity 10/day, 30-day horizon = 300; FBA has 100; 200 already planned (not dispatched) → no extra Amazon demand
     i.amazon = { restricted: false, dailyVelocity: 10, immediateRequirement: 0, fbaSellable: 100, inTransit: 0, planned: 200, plannedQty: 200 };
     i.stock.fg = 200; i.stock.amazonPlannedQty = 200;
     const r = planSku(i, S);
-    expect(r.projectedDemand).toBe(0);
-    expect(r.reservedStock).toBe(200); expect(r.availableStock).toBe(0);
-    expect(r.recommendedQty).toBe(0);
+    expect(r.amazonRequirement).toBe(200); expect(r.projectedDemand).toBe(200);
+    expect(r.reservedStock).toBe(0); expect(r.availableStock).toBe(200);
+    expect(r.recommendedQty).toBe(0);                 // the 200 in the factory cover them
+    i.stock.fg = 0;
+    expect(planSku(i, S).recommendedQty).toBe(200);   // nothing in stock → all 200 still to be made
   });
   it('Amazon FBA stock and Blinkit in-transit are NOT counted as factory stock', () => {
     const i = base(); i.amazon.fbaSellable = 10_000; i.blinkit.inTransit = 5_000; i.blinkit.openOutstanding = 100;
