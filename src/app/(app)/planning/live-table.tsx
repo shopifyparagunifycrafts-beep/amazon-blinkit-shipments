@@ -8,7 +8,7 @@ import { traceAction } from './actions';
 export interface LiveRow {
   id: string; sku: string; name: string | null; upc: string | null; priority: string; overstock: boolean; stockRecorded: boolean; sourcing: string;
   fg: number; reserved: number; incoming: number; netAvailable: number; amazon: number; blinkit: number; other: number; gross: number; projected: number; safety: number; netReq: number;
-  recommended: number; purchase: number; manufacture: number; velocity: number; leadTime: number;
+  recommended: number; purchase: number; manufacture: number; velocity: number; leadTime: number; amazonWhy: string;
 }
 
 export function LiveTable({ rows, initialPriority, initialQuery }: { rows: LiveRow[]; initialPriority?: string; initialQuery?: string }) {
@@ -20,7 +20,7 @@ export function LiveTable({ rows, initialPriority, initialQuery }: { rows: LiveR
     { key: 'reserved', label: 'Reserved', num: true },
     { key: 'incoming', label: 'Incoming', num: true },
     { key: 'netAvailable', label: 'Net available', num: true },
-    { key: 'amazon', label: 'Amazon req', num: true },
+    { key: 'amazon', label: 'Amazon req', num: true, render: r => <>{fmt(r.amazon)}{r.amazonWhy && <span className="block max-w-40 truncate text-[10px] font-normal text-muted" title={r.amazonWhy}>{r.amazonWhy}</span>}</> },
     { key: 'blinkit', label: 'Blinkit req', num: true },
     { key: 'other', label: 'Other', num: true },
     { key: 'gross', label: 'Gross req', num: true },

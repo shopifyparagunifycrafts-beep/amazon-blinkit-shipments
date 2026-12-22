@@ -55,6 +55,7 @@ export async function loadPlanningInputs(tx: Tx, s: Settings, asOf: string, only
         mfgLeadTimeDays: r.mfg_lead_time_days, supplierLeadTimeDays: r.supplier_lead_time_days, sourcing, unitCost: r.unit_cost == null ? null : Number(r.unit_cost), landingRate: r.landing_rate == null ? null : Number(r.landing_rate), mrp: r.mrp == null ? null : Number(r.mrp) },
       amazon: { restricted: !!r.restricted, dailyVelocity: amzVel, immediateRequirement: Math.max(0, amz.required), fbaSellable: r.fba_sellable, inTransit: r.az_transit, planned: r.az_planned, plannedQty: r.az_planned },
       blinkit: { openOutstanding: r.bl_open, inTransit: r.bl_transit, dailyVelocity: blendedVelocity(r.d7, r.d15, r.d30, s.velocity) },
+      sales: { s7: r.s7, s15: r.s15, s30: r.s30 },
       other: { fixedQty: r.ov_fixed, dailyRate: r.ov_rate },
       stock: { fg: r.fg_qty, manualReserved: r.fg_reserved, amazonPlannedQty: r.az_planned, recorded: r.fg_recorded },
       incoming: { openMo: r.mo_open, openPo: r.po_open },
@@ -66,11 +67,16 @@ export interface PlanRow extends PlanningResult { name: string | null; upc: stri
 
 export async function computePlan(tx: Tx, asOf: string, s?: Settings, onlyProductId: string | null = null): Promise<{ rows: PlanRow[]; settings: Settings }> {
   const settings = s ?? await loadSettings(tx);
-  const inputs = await loadPlanningInputs(tx, settings, asOf, onlyProductId);
-  const sales = await tx.query<{ product_id: string; s7: number; s15: number; s30: number }>(`select distinct on (product_id) product_id, sales_7d::float s7, sales_15d::float s15, sales_30d::float s30 from amazon_sales_snapshots order by product_id, snapshot_date desc`);
-  const sm = new Map(sales.map(x => [x.product_id, x]));
-  const rows = inputs.map(i => ({ ...planSku(i, settings), name: i.product.name, upc: i.product.upc, sales7: sm.get(i.product.productId)?.s7 ?? 0, sales15: sm.get(i.product.productId)?.s15 ?? 0, sales30: sm.get(i.product.productId)?.s30 ?? 0, inputs: i }));
+  const inputs = await loadPlanningInputs(tx, settings, asOf, onlyProductId);                     // one query carries the sales figures too
+  const rows = inputs.map(i => ({ ...planSku(i, settings), name: i.product.name, upc: i.product.upc, sales7: i.sales?.s7 ?? 0, sales15: i.sales?.s15 ?? 0, sales30: i.sales?.s30 ?? 0, inputs: i }));
   return { rows, settings };
+}
+
+/** When the Amazon reports were last uploaded (nothing to compute from without them). */
+export async function amazonFeed(tx: Tx) {
+  const [r] = await tx.query<{ salesDate: string | null; salesSkus: number; fbaDate: string | null }>(
+    `select (select max(snapshot_date)::text from amazon_sales_snapshots) "salesDate", (select count(distinct product_id)::int from amazon_sales_snapshots) "salesSkus", (select max(snapshot_date)::text from amazon_fba_stock) "fbaDate"`);
+  return r;
 }
 
 /** Freezes a system recommendation. Rows are immutable afterwards; decisions are stored separately. */

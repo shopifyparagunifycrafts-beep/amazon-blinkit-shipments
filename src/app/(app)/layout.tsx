@@ -17,6 +17,7 @@ const ITEMS: (NavItem & { module: Module })[] = [
   { href: '/inward', label: 'Inward Management', module: 'inward', group: 'Inventory' },
   { href: '/import', label: 'Import Center', module: 'import', group: 'System' },
   { href: '/reports', label: 'Reports', module: 'reports', group: 'System' },
+  { href: '/logs', label: 'Activity Log', module: 'reports', group: 'System' },
   { href: '/settings', label: 'Settings', module: 'settings', group: 'System' },
   { href: '/users', label: 'User Management', module: 'users', group: 'System' },
 ];

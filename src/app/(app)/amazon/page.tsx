@@ -1,13 +1,14 @@
-import { getDb } from '@/lib/db';
+import { readTx } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can, canChangeRestriction } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
-import { amazonFbaRows, amazonLines, amazonPlanRows, amazonPlans, amazonRestrictions } from '@/lib/services/amazon';
+import { amazonFbaRows, amazonLines, amazonPlanRows, amazonPlans } from '@/lib/services/amazon';
 import { Card, PageHeader, Stat, Tabs, btnCls, DownloadLink } from '@/components/ui';
 import { fmt } from '@/lib/cn';
 import { PlanTable, type PlanRow } from './plan-table';
 import { LinesTable } from './lines-table';
 import { Restrictions } from './restrictions';
+import { channelRestrictions } from '@/lib/services/restrictions';
 import { FbaTable } from './fba-table';
 import { ShipmentTools } from './shipment-tools';
 import { SavedPlans } from './saved-plans';
@@ -20,11 +21,12 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const tab = (TABS as readonly string[]).includes(one(sp.tab) ?? '') ? one(sp.tab)! : 'plan';
   const canWrite = can(user, 'amazon', 'write');
-  const data = await getDb().tx(null, async tx => {
+  const tx = readTx();
+  const data = await (async () => {
     const settings = await loadSettings(tx);
     const [plan, lines, fba, restr, plans] = await Promise.all([
       tab === 'plan' || tab === 'restricted' ? amazonPlanRows(tx, settings) : Promise.resolve([]), tab === 'shipments' ? amazonLines(tx) : Promise.resolve([]),
-      tab === 'fba' ? amazonFbaRows(tx, settings) : Promise.resolve([]), tab === 'restricted' ? amazonRestrictions(tx) : Promise.resolve([]), tab === 'plan' ? amazonPlans(tx) : Promise.resolve([]),
+      tab === 'fba' ? amazonFbaRows(tx, settings) : Promise.resolve([]), tab === 'restricted' ? channelRestrictions(tx) : Promise.resolve([]), tab === 'plan' ? amazonPlans(tx) : Promise.resolve([]),
     ]);
     const [c] = await tx.query<any>(`select
       count(*) filter (where status='planned')::int planned, coalesce(sum(qty) filter (where status='planned'),0)::int planned_q,
@@ -32,7 +34,7 @@ export default async function AmazonPage({ searchParams }: { searchParams: Promi
       count(*) filter (where status='delivered')::int delivered, count(*) filter (where status='cancelled')::int cancelled, count(*) filter (where status='needs_review')::int review from amazon_shipment_items`);
     const skus = tab === 'shipments' && canWrite ? (await tx.query<{ s: string }>(`select display_sku s from products where active order by sku limit 5000`)).map(r => r.s) : [];
     return { settings, plan, lines, fba, restr, plans, c, skus };
-  });
+  })();
   const planRows: PlanRow[] = data.plan.map(r => ({ id: r.productId, sku: r.sku, asin: r.asin, name: r.name, boxQty: r.boxQty, hsn: r.hsn, declared: r.declaredValue, fbaTotal: r.fbaTotal, fbaSellable: r.fbaSellable,
     s7: r.sales7, s15: r.sales15, s30: r.sales30, velocity: r.dailyVelocity, planned: r.plannedQty, transit: r.inTransitQty, required: r.required, rec: r.recommendedQty, recBoxes: r.recommendedBoxes, restricted: r.restricted }));
   const q = one(sp.q);

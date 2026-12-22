@@ -1,13 +1,23 @@
 import Link from 'next/link';
-import { getDb } from '@/lib/db';
+import { readTx } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
-import { computePlan, listDecisionRows, listRuns } from '@/lib/services/planning';
+import { amazonFeed, computePlan, listDecisionRows, listRuns, type PlanRow } from '@/lib/services/planning';
 import { Card, Notice, PageHeader, Stat, Tabs, btnCls, DownloadLink } from '@/components/ui';
 import { fmt, today } from '@/lib/cn';
 import { LiveTable, type LiveRow } from './live-table';
 import { DecisionTable } from './decision-table';
 import { FreezeButton } from './freeze-button';
+
+/** Why a SKU that sells on Amazon (or is restricted) shows no Amazon requirement. */
+function whyNoAmazon(r: PlanRow): string {
+  if (Math.round(r.amazonRequirement) > 0) return '';
+  const a = r.inputs.amazon;
+  if (a.restricted) return 'Restricted on Amazon';
+  if (r.sales7 + r.sales15 + r.sales30 === 0) return 'No Amazon sales data';
+  const parts = [a.fbaSellable ? `FBA ${fmt(a.fbaSellable)}` : '', a.inTransit ? `in transit ${fmt(a.inTransit)}` : '', a.planned ? `planned shipments ${fmt(a.planned)}` : ''].filter(Boolean);
+  return parts.length ? `Covered: ${parts.join(', ')}` : 'Sales too small for one box';
+}
 
 type SP = Promise<Record<string, string | string[] | undefined>>;
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -19,20 +29,23 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
   const priority = ['Critical', 'Urgent', 'Normal', 'No Action'].includes(one(sp.priority) ?? '') ? one(sp.priority) : undefined;
   const t = today();
 
-  const data = await getDb().tx(null, async tx => {
-    const runs = await listRuns(tx);
-    const runId = one(sp.run) && runs.some(r => r.id === one(sp.run)) ? one(sp.run)! : runs[0]?.id;
-    if (tab === 'decisions') return { runs, runId, decisions: runId ? await listDecisionRows(tx, runId) : [], plan: null };
-    return { runs, runId, decisions: [], plan: await computePlan(tx, t) };
-  });
+  // read-only: independent queries go out together
+  const q = readTx();
+  const [runs, plan, feed] = await Promise.all([
+    listRuns(q),
+    tab === 'live' ? computePlan(q, t) : Promise.resolve(null),
+    tab === 'live' ? amazonFeed(q) : Promise.resolve(null),
+  ]);
+  const runId = one(sp.run) && runs.some(r => r.id === one(sp.run)) ? one(sp.run)! : runs[0]?.id;
+  const data = { runs, runId, plan, decisions: tab === 'decisions' && runId ? await listDecisionRows(q, runId) : [] };
 
   const canWrite = can(user, 'planning', 'write'), canApprove = can(user, 'planning', 'approve'), canOrder = canApprove && can(user, 'manufacturing', 'write');
   const live: LiveRow[] = (data.plan?.rows ?? [])
-    .filter(r => r.recommendedQty > 0 || r.grossRequirement > 0 || r.fgStock > 0 || r.projectedDemand > 0)
+    .filter(r => r.recommendedQty > 0 || r.grossRequirement > 0 || r.fgStock > 0 || r.projectedDemand > 0 || r.sales30 + r.sales7 + r.sales15 > 0)
     .map(r => ({ id: r.productId, sku: r.sku, name: r.name, upc: r.upc, priority: r.priority, overstock: r.overstock, stockRecorded: r.stockRecorded, sourcing: r.inputs.product.sourcing,
       fg: r.fgStock, reserved: r.reservedStock, incoming: r.confirmedIncoming, netAvailable: r.netAvailable, amazon: Math.round(r.amazonRequirement), blinkit: Math.round(r.blinkitRequirement), other: Math.round(r.otherRequirement), gross: Math.round(r.grossRequirement),
       projected: Math.round(r.projectedDemand), safety: Math.round(r.safetyStock), netReq: Math.round(r.netRequirement), recommended: r.recommendedQty, purchase: r.recommendedPurchase, manufacture: r.recommendedManufacture,
-      velocity: r.dailyDemand, leadTime: r.leadTimeDays }));
+      velocity: r.dailyDemand, leadTime: r.leadTimeDays, amazonWhy: whyNoAmazon(r) }));
   const rec = live.filter(r => r.recommended > 0);
   const noStock = rec.filter(r => !r.stockRecorded).length;
   const s = data.plan?.settings;
@@ -51,6 +64,7 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
 
       {tab === 'live' && (
         <>
+          {feed && <AmazonFeedNotice feed={feed} rows={live} />}
           {noStock > 0 && (
             <Notice tone="amber">
               <b>{noStock} of {rec.length}</b> recommended SKUs have <b>no finished-goods stock recorded</b> (marked ⚠), so the system treats their factory stock as zero and the requirement is probably overstated.
@@ -102,4 +116,10 @@ export default async function PlanningPage({ searchParams }: { searchParams: SP 
       )}
     </>
   );
+}
+
+function AmazonFeedNotice({ feed, rows }: { feed: { salesDate: string | null; salesSkus: number; fbaDate: string | null }; rows: LiveRow[] }) {
+  if (!feed.salesDate) return <Notice tone="red"><b>No Amazon sales report has been uploaded</b>, so every Amazon requirement is 0. Upload the sales and FBA stock reports in <Link className="underline" href="/planner">Shipment Planner</Link>.</Notice>;
+  const restricted = rows.filter(r => r.amazonWhy === 'Restricted on Amazon').length, covered = rows.filter(r => r.amazonWhy.startsWith('Covered')).length;
+  return <Notice tone="blue">Amazon sales data: <b>{feed.salesDate}</b> ({fmt(feed.salesSkus)} SKUs) · FBA stock: <b>{feed.fbaDate ?? 'not uploaded'}</b>. Amazon req is 0 for <b>{fmt(restricted)}</b> restricted and <b>{fmt(covered)}</b> already covered SKUs — the reason is shown under each. {restricted > 0 && <Link className="underline" href="/amazon?tab=restricted">Check restricted SKUs</Link>}</Notice>;
 }

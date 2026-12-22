@@ -26,6 +26,8 @@ export interface PlanningInput {
     dailyVelocity: number;          // blended dispatch rate
   };
   other: { fixedQty: number; dailyRate: number };
+  /** latest Amazon sales snapshot, for display */
+  sales?: { s7: number; s15: number; s30: number };
   stock: { fg: number; manualReserved: number; amazonPlannedQty: number; recorded: boolean };
   incoming: { openMo: number; openPo: number };
 }

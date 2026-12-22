@@ -8,6 +8,7 @@ import { readDate } from '@/lib/dates';
 import { publicMessage } from '@/lib/safe-error';
 import { loadSettings } from '@/lib/services/settings';
 import { amazonPlanRows, createShipment, deletePlan, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
+import { channelRestrictions, setRestrictionChannels } from '@/lib/services/restrictions';
 import { analyseShipmentFile, commitShipmentFile, createShipmentBySku, editShipmentLine, type ShipPreview } from '@/lib/services/shipments';
 import { readUploadedFile } from '@/lib/upload';
 
@@ -92,16 +93,42 @@ export async function restrictionAction(productId: string, restricted: boolean, 
   });
 }
 
-export async function addRestrictionAction(sku: string, reason: string) {
+export async function addRestrictionsAction(skus: string, amazon: boolean, blinkit: boolean, reason: string) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
-    const s = sku.trim().toUpperCase(); if (!s) throw new Error('Enter a SKU');
+    const list = [...new Set(skus.split(/[,;\n\t]+/).map(s => s.trim().toUpperCase()).filter(Boolean))];
+    if (!list.length || (!amazon && !blinkit)) throw new Error('Enter a SKU');
     await getDb().tx(u.id, async tx => {
-      const [p] = await tx.query<{ id: string }>(`select id from products where sku = $1`, [s]);
-      if (!p) throw new Error(`SKU ${s} is not in the SKU Master`);
-      await setRestriction(tx, u.id, p.id, true, reason.trim().slice(0, 300) || null);
+      const found = await tx.query<{ id: string; sku: string }>(`select id, sku from products where sku = any($1::text[])`, [list]);
+      const missing = list.filter(s => !found.some(f => f.sku === s));
+      if (missing.length) throw new Error(`Not in the SKU Master: ${missing.join(', ')}`);
+      const now = await channelRestrictions(tx);
+      // adding a channel never takes another one away
+      for (const p of found) {
+        const cur = now.find(r => r.product_id === p.id);
+        await setRestrictionChannels(tx, u.id, [p.id], { amazon: amazon || !!cur?.amazon, blinkit: blinkit || !!cur?.blinkit }, reason.trim().slice(0, 300) || null);
+      }
     });
     done();
+  });
+}
+
+export async function restrictionChannelsAction(productIds: string[], amazon: boolean, blinkit: boolean, reason: string) {
+  return guarded(async () => {
+    const u = await requireAccess('amazon', 'write');
+    if (!productIds.length || productIds.length > 2000 || !productIds.every(i => uuid.test(i))) throw new Error('Invalid request');
+    await getDb().tx(u.id, async tx => {
+      if (!amazon && !canChangeRestriction(u)) {
+        const lifting = await tx.query(`select 1 from amazon_restrictions where restricted and product_id = any($1::uuid[]) limit 1`, [productIds]);
+        if (lifting.length) throw new Error('Only an authorised user (Amazon approve right) can lift an Amazon restriction');
+      }
+      if (!amazon && !reason.trim()) {
+        const lifting = await tx.query(`select 1 from amazon_restrictions where restricted and product_id = any($1::uuid[]) limit 1`, [productIds]);
+        if (lifting.length) throw new Error('Give a reason for lifting the restriction');
+      }
+      await setRestrictionChannels(tx, u.id, productIds, { amazon, blinkit }, reason.trim().slice(0, 300) || null);
+    });
+    done(); revalidatePath('/planner');
   });
 }
 

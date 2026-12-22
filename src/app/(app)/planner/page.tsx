@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { getDb } from '@/lib/db';
+import { readTx } from '@/lib/db';
 import { requireAccess } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
 import { loadSettings } from '@/lib/services/settings';
@@ -21,12 +21,13 @@ export default async function PlannerPage({ searchParams }: { searchParams: Prom
   const user = await requireAccess(ch, 'read');
   const canWrite = can(user, ch, 'write');
   const opts = { w7: num(sp.w7), w15: num(sp.w15), w30: num(sp.w30), cover: num(sp.cover) };
-  const d = await getDb().tx(null, async tx => {
+  const tx = readTx();
+  const d = await (async () => {
     const base = await loadSettings(tx);
     const s = plannerSettings(base, opts);
     const [rows, ships, last] = await Promise.all([plannerRows(tx, s, ch), bl ? openStos(tx, s.blinkit.staleAfterDays) : openShipments(tx), lastUploads(tx, ch)]);
     return { base, s, rows, ships, last };
-  });
+  })();
   const rows = d.rows.filter(r => r.daily > 0 || r.stock > 0 || r.pipeline > 0 || r.suggested > 0);
   const need = rows.filter(r => r.suggested > 0 && !r.restricted);
   const last: Record<string, LastUpload> = Object.fromEntries(d.last.map(l => [l.kind, { file: l.file_name, date: l.snapshot_date, at: l.created_at, skus: l.skus_matched }]));

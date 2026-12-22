@@ -2,6 +2,7 @@ import type { Tx } from '../db/types';
 import { normSku, normId } from '../engine/normalize';
 import type { Settings } from '../engine/settings';
 import { amazonPlanRows } from './amazon';
+import { blinkitRestricted } from './restrictions';
 import { amazonReplenishment } from '../engine/amazon';
 import { KIND_LABEL, detectMapping, extract, readTable, type Mapping, type PlannerKind, type Rec, type Table } from '../import/planner-file';
 import { sha256 } from '../import/common';
@@ -258,8 +259,9 @@ async function blinkitPlanRows(tx: Tx, s: Settings, asOf: string) {
       from products p left join stock on stock.product_id = p.id left join snap on snap.product_id = p.id left join bl on bl.product_id = p.id left join upc on upc.product_id = p.id
      where p.active and (p.sold_on_blinkit or stock.product_id is not null or snap.product_id is not null or bl.product_id is not null)
      order by p.sku`, [s.blinkit.blankStatusCountsAsRequired, asOf, s.blinkit.staleAfterDays]);
+  const blocked = await blinkitRestricted(tx);
   return rows.map((r: any) => {
-    const res = amazonReplenishment({ sku: r.sku, restricted: false, sales7: r.s7, sales15: r.s15, sales30: r.s30, boxQty: r.box_qty,
+    const res = amazonReplenishment({ sku: r.sku, restricted: blocked.has(r.id), sales7: r.s7, sales15: r.s15, sales30: r.s30, boxQty: r.box_qty,
       fba: [{ fc: 'ALL', inTransitBetweenFc: 0, endingBalance: r.stock }], plannedQty: r.planned, inTransitQty: r.transit }, s);
     return { ...res, productId: r.id as string, asin: r.upc as string | null, name: r.name as string | null, boxQty: r.box_qty as number, sales7: r.s7 as number, sales15: r.s15 as number, sales30: r.s30 as number, sku: (r.display_sku ?? r.sku) as string };
   });

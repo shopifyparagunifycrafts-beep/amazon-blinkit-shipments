@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { requireUser } from '@/lib/auth/session';
 import { can } from '@/lib/auth/permissions';
-import { getDb } from '@/lib/db';
+import { readTx } from '@/lib/db';
 import { computePlan } from '@/lib/services/planning';
 import { blinkitAlerts } from '@/lib/services/blinkit';
 import { amazonPlanRows } from '@/lib/services/amazon';
@@ -14,17 +14,20 @@ export default async function Overview() {
   const user = await requireUser();
   const t = today();
   const showPlan = can(user, 'planning'), showAz = can(user, 'amazon'), showBl = can(user, 'blinkit');
-  const data = await getDb().tx(null, async tx => {
-    const plan = showPlan || showAz || showBl ? await computePlan(tx, t) : null;
-    const az = showAz && plan ? await amazonPlanRows(tx, plan.settings) : null;
-    const bl = showBl && plan ? await blinkitAlerts(tx, plan.settings, t) : null;
-    const [q] = await tx.query<any>(`select
+  // read-only: everything that does not depend on the plan goes out at the same time
+  const rx = readTx();
+  const planning = showPlan || showAz || showBl ? computePlan(rx, t) : Promise.resolve(null);
+  const [plan, az, bl, [q]] = await Promise.all([
+    planning,
+    planning.then(p => (showAz && p ? amazonPlanRows(rx, p.settings) : null)),
+    planning.then(p => (showBl && p ? blinkitAlerts(rx, p.settings, t) : null)),
+    rx.query<any>(`select
       (select count(*) from blinkit_sto_items where status='needs_review')::int bl_review,
       (select count(*) from amazon_shipment_items where status='needs_review')::int az_review,
       (select count(*) from sku_mapping_queue where resolved_product_id is null)::int unmapped,
-      (select count(*) from manufacturing_orders where status in ('approved','in_progress'))::int mo_open`);
-    return { plan, az, bl, q };
-  });
+      (select count(*) from manufacturing_orders where status in ('approved','in_progress'))::int mo_open`),
+  ]);
+  const data = { plan, az, bl, q };
   const rows = data.plan?.rows ?? [];
   const rec = rows.filter(r => r.recommendedQty > 0);
   const critical = rec.filter(r => r.priority === 'Critical').length;
