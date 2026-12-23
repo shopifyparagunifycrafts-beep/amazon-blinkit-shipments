@@ -164,14 +164,14 @@ export async function commitShipmentFileAction(fd: FormData) {
   });
 }
 
-export async function editShipmentLineAction(itemId: string, e: { qty?: number | null; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null }) {
+export async function editShipmentLineAction(itemId: string, e: { qty?: number | null; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null; shipmentRef?: string }) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!uuid.test(itemId)) throw new Error('Invalid request');
     const d = (v: string | null | undefined) => readDate(v, 'Date');
     const qty = e.qty == null || (e.qty as unknown) === '' ? null : Math.round(Number(e.qty));
     if (qty != null && !Number.isFinite(qty)) throw new Error('Quantity must be a number');
-    await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), apptTime: e.apptTime === undefined ? undefined : e.apptTime === null || e.apptTime === '' ? null : (timeOf(e.apptTime) ?? (() => { throw new Error('Enter the appointment time as HH:MM'); })()), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate) }, today()));
+    await getDb().tx(u.id, tx => editShipmentLine(tx, u.id, itemId, { qty, apptDate: d(e.apptDate), apptTime: e.apptTime === undefined ? undefined : e.apptTime === null || e.apptTime === '' ? null : (timeOf(e.apptTime) ?? (() => { throw new Error('Enter the appointment time as HH:MM'); })()), dispatchDate: d(e.dispatchDate), deliveredDate: d(e.deliveredDate), shipmentRef: e.shipmentRef === undefined ? undefined : String(e.shipmentRef) }, today()));
     done(); revalidatePath('/planner');
   });
 }

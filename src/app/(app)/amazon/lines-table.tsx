@@ -13,12 +13,13 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const [sel, setSel] = useState<string[]>([]);
   const [edit, setEdit] = useState<AmazonLineRow | null>(null);
-  const [ev, setEv] = useState({ qty: '', appt: '', time: '', disp: '', deliv: '' });
+  const [ev, setEv] = useState({ ref: '', qty: '', appt: '', time: '', disp: '', deliv: '' });
   const [editErr, setEditErr] = useState<string | null>(null);
-  const openEdit = (r: AmazonLineRow) => { setEdit(r); setEditErr(null); setEv({ qty: String(r.qty), appt: r.apptDate ?? '', time: r.apptTime ?? '', disp: r.dispatchDate ?? '', deliv: r.deliveredDate ?? '' }); };
+  const openEdit = (r: AmazonLineRow) => { setEdit(r); setEditErr(null); setEv({ ref: r.ref, qty: String(r.qty), appt: r.apptDate ?? '', time: r.apptTime ?? '', disp: r.dispatchDate ?? '', deliv: r.deliveredDate ?? '' }); };
   const saveEdit = () => start(async () => {
     if (!edit) return;
-    const e: { qty?: number; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null } = {};
+    const e: { qty?: number; apptDate?: string | null; apptTime?: string | null; dispatchDate?: string | null; deliveredDate?: string | null; shipmentRef?: string } = {};
+    if (ev.ref.trim().toUpperCase() !== edit.ref) e.shipmentRef = ev.ref;
     if (ev.qty !== String(edit.qty)) e.qty = Number(ev.qty);
     if (ev.appt !== (edit.apptDate ?? '')) e.apptDate = ev.appt || null;
     if (ev.time !== (edit.apptTime ?? '')) e.apptTime = ev.time || null;
@@ -26,7 +27,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
     if (ev.deliv !== (edit.deliveredDate ?? '')) e.deliveredDate = ev.deliv || null;
     if (!Object.keys(e).length) { setEdit(null); return; }
     const r = await editShipmentLineAction(edit.id, e);
-    if (r.ok) { setEdit(null); setMsg({ tone: 'green', text: `${edit.ref} · ${edit.sku} updated.` }); router.refresh(); } else setEditErr(r.error);
+    if (r.ok) { setEdit(null); setMsg({ tone: 'green', text: `${e.shipmentRef !== undefined ? `${edit.ref} renamed to ${ev.ref.trim().toUpperCase()}` : `${edit.ref} · ${edit.sku} updated`}.` }); router.refresh(); } else setEditErr(r.error);
   });
   const [on, setOn] = useState(() => today());
   const act = (id: string, to: 'dispatched' | 'delivered' | 'cancelled' | 'planned') => start(async () => {
@@ -71,8 +72,9 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label={`Edit ${edit.sku}`}>
           <div className="w-full max-w-md rounded-lg border border-border bg-panel p-4 shadow-xl">
             <div className="mb-1 text-sm font-semibold">Edit {edit.sku} · {edit.ref}</div>
-            <p className="mb-3 text-xs text-muted">Quantity can change only while the line is still planned. The appointment date applies to the whole shipment. Every change is recorded in the audit log.</p>
+            <p className="mb-3 text-xs text-muted">Quantity can change only while the line is still planned. The shipment ID and appointment date apply to the whole shipment. Every change is recorded in the audit log.</p>
             <div className="grid grid-cols-2 gap-3">
+              <label className="col-span-2 text-xs text-muted">Shipment ID (whole shipment)<input className={`${inputCls} mt-1 block w-full uppercase`} value={ev.ref} onChange={e => setEv({ ...ev, ref: e.target.value })} /></label>
               <label className="text-xs text-muted">Quantity<input className={`${inputCls} mt-1 block w-full text-right`} inputMode="numeric" disabled={edit.status !== 'planned'} value={ev.qty} onChange={e => setEv({ ...ev, qty: e.target.value.replace(/[^\d]/g, '') })} /></label>
               <label className="text-xs text-muted">Appointment date (whole shipment)<input type="date" className={`${inputCls} mt-1 block w-full`} value={ev.appt} onChange={e => setEv({ ...ev, appt: e.target.value })} /></label>
               <label className="text-xs text-muted">Appointment time (whole shipment)<input type="time" className={`${inputCls} mt-1 block w-full`} value={ev.time} onChange={e => setEv({ ...ev, time: e.target.value })} /></label>
