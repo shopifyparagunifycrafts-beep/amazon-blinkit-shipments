@@ -95,10 +95,10 @@ export async function editShipmentLine(tx: Tx, actor: string, itemId: string, e:
   const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.dispatch_date::text dd, i.delivered_date::text dl, i.shipment_id, s.shipment_ref, s.appointment_date::text appt, s.appointment_time appt_time, p.box_qty, p.display_sku sku
       from amazon_shipment_items i join amazon_shipments s on s.id = i.shipment_id join products p on p.id = i.product_id where i.id = $1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
-  const ref = e.shipmentRef?.trim().toUpperCase();
+  const ref = e.shipmentRef?.replace(/\s+/g, ' ').trim();
   if (e.shipmentRef !== undefined && ref !== it.shipment_ref) {              // renames the whole shipment, all its lines with it
-    if (!ref || !/^[A-Z0-9-]{3,40}$/.test(ref)) throw new Error('Enter the shipment ID as letters and numbers');
-    const taken = await tx.query(`select 1 from amazon_shipments where upper(shipment_ref) = $1 and id <> $2::uuid`, [ref, it.shipment_id]);
+    if (!ref || ref.length > 80) throw new Error('Enter the shipment ID (up to 80 characters)');   // names may carry the FC: "FBA15… - BOM5"
+    const taken = await tx.query(`select 1 from amazon_shipments where upper(shipment_ref) = upper($1) and id <> $2::uuid`, [ref, it.shipment_id]);
     if (taken.length) throw new Error(`Shipment ${ref} already exists`);
     await tx.query(`update amazon_shipments set shipment_ref = $2 where id = $1::uuid`, [it.shipment_id, ref]);
     await audit(tx, actor, 'update', 'amazon_shipments', it.shipment_id, { shipment_ref: it.shipment_ref }, { shipment_ref: ref });

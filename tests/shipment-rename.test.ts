@@ -18,9 +18,9 @@ describe('changing a shipment ID', () => {
 
   it('renames the shipment, keeps its lines, and refuses an ID that is already used', async () => {
     await expect(db.tx(ACTOR, tx => editShipmentLine(tx, ACTOR, line, { shipmentRef: 'fba15taken' }, '2026-12-23'))).rejects.toThrow(/already exists/);
-    await db.tx(ACTOR, tx => editShipmentLine(tx, ACTOR, line, { shipmentRef: ' fba15new ' }, '2026-12-23'));
+    await db.tx(ACTOR, tx => editShipmentLine(tx, ACTOR, line, { shipmentRef: ' FBA15NEW  - BOM5 ' }, '2026-12-23'));
     const [r] = await db.query<any>(`select s.shipment_ref, s.destination_fc, i.qty, i.status::text status from amazon_shipment_items i join amazon_shipments s on s.id = i.shipment_id where i.id = $1::uuid`, [line]);
-    expect(r).toEqual({ shipment_ref: 'FBA15NEW', destination_fc: 'BOM5', qty: 4, status: 'planned' });
-    expect((await db.query<any>(`select count(*)::int n from audit_logs where entity = 'amazon_shipments' and after->>'shipment_ref' = 'FBA15NEW'`))[0].n).toBe(1);
+    expect(r).toEqual({ shipment_ref: 'FBA15NEW - BOM5', destination_fc: 'BOM5', qty: 4, status: 'planned' });
+    expect((await db.query<any>(`select count(*)::int n from audit_logs where entity = 'amazon_shipments' and after->>'shipment_ref' = 'FBA15NEW - BOM5'`))[0].n).toBe(1);
   });
 });
