@@ -20,12 +20,12 @@ export async function previewDeliveredAction(channel: DeliveredChannel, before: 
   });
 }
 
-export async function markDeliveredAction(channel: DeliveredChannel, before: string, expectedLines: number) {
+export async function markDeliveredAction(channel: DeliveredChannel, before: string, expectedLines: number, includePlanned = false) {
   return guarded<{ lines: number }>(async () => {
     check(channel, before);
     const u = await requireAccess(channel, 'write');
     const r = await getDb().tx(u.id, async tx => {
-      const out = await markDelivered(tx, u.id, channel, before);
+      const out = await markDelivered(tx, u.id, channel, before, includePlanned === true);
       // what is applied must be what was confirmed; a throw rolls the whole change back
       if (out.lines !== expectedLines) throw new Error('The data changed after the preview. Check again.');
       return out;

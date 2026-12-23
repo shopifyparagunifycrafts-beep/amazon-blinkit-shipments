@@ -23,7 +23,7 @@ describe('mark everything dispatched before a date as delivered', () => {
 
   it('previews without changing, then moves only dispatched lines older than the date', async () => {
     const pv = await db.tx(null, tx => previewDelivered(tx, 'blinkit', '2026-09-26'));
-    expect(pv).toEqual({ lines: 2, units: 16, shipments: 1, from: '2026-08-01', to: '2026-09-01', stillPlanned: 1 });
+    expect(pv).toEqual({ lines: 2, units: 16, shipments: 1, from: '2026-08-01', to: '2026-09-01', stillPlanned: 1, plannedUnits: 10, noDate: 0 });
     expect(await statuses('blinkit_sto_items')).not.toContain('delivered');
     const r = await db.tx(ACTOR, tx => markDelivered(tx, ACTOR, 'blinkit', '2026-09-26'));
     expect(r.lines).toBe(2);
@@ -37,6 +37,15 @@ describe('mark everything dispatched before a date as delivered', () => {
     ]);
     expect((await db.query<any>(`select count(*)::int n from shipment_status_history where to_status = 'delivered'`))[0].n).toBe(2);
     expect((await db.tx(ACTOR, tx => markDelivered(tx, ACTOR, 'blinkit', '2026-09-26'))).lines).toBe(0);
+  });
+
+  it('moves old planned lines only when asked, with full quantities and no stock entry', async () => {
+    const moves = async () => (await db.query<any>(`select count(*)::int n from inventory_transactions`))[0].n;
+    const before = await moves();
+    expect((await db.tx(ACTOR, tx => markDelivered(tx, ACTOR, 'blinkit', '2026-09-26', true))).lines).toBe(1);
+    expect((await db.query<any>(`select status::text s, qty_dispatched d, qty_received r, delivered_date::text dd from blinkit_sto_items where line_key = 'k2'`))[0]).toEqual({ s: 'delivered', d: 10, r: 10, dd: '2026-08-01' });
+    expect((await db.query<any>(`select count(*)::int n from shipment_status_history where from_status = 'planned' and to_status = 'delivered'`))[0].n).toBe(1);
+    expect(await moves()).toBe(before);
   });
 
   it('does the same for Amazon shipments', async () => {
