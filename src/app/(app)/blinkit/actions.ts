@@ -3,6 +3,7 @@ import { revalidatePath } from 'next/cache';
 import { getDb, readTx } from '@/lib/db';
 import { guarded, requireAccess } from '@/lib/auth/session';
 import { readDate } from '@/lib/dates';
+import { godownOf, type Godown } from '@/lib/godowns';
 import { readWorkbook, sha256 } from '@/lib/import/common';
 import { parseDimensionSheet } from '@/lib/import/dimensions';
 import { commitDimensionImport, planDimensionImport, removeDimension, saveDimension, skuCodes, type ImportItem } from '@/lib/services/blinkit-dims';
@@ -17,13 +18,13 @@ const whole = (v: unknown, label: string): number | null => {
   return n;
 };
 
-export async function blinkitLineAction(itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null } = {}) {
+export async function blinkitLineAction(itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null; from?: Godown } = {}) {
   return guarded(async () => {
     const u = await requireAccess('blinkit', 'write');
     if (!uuid.test(itemId)) throw new Error('Invalid request');
     const qty = whole(o.qty, 'Quantity');
     const on = readDate(o.date, 'Date') ?? null;
-    await getDb().tx(u.id, tx => setBlinkitLineStatus(tx, u.id, itemId, to, { qty, reason: o.reason?.slice(0, 300) ?? null, date: on }));
+    await getDb().tx(u.id, tx => setBlinkitLineStatus(tx, u.id, itemId, to, { qty, reason: o.reason?.slice(0, 300) ?? null, date: on, from: godownOf(o.from) }));
     for (const p of ['/blinkit', '/', '/planning', '/warehouse']) revalidatePath(p);
   });
 }
@@ -179,13 +180,13 @@ const bump = () => { for (const p of ['/blinkit', '/', '/planning', '/warehouse'
 export async function stoDetailAction(ro: string) {
   return guarded(async () => { await requireAccess('blinkit', 'read'); return stoDetail(readTx(), roOf(ro)); });
 }
-export async function moveStoLinesAction(ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null) {
+export async function moveStoLinesAction(ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null, from?: Godown) {
   return guarded(async () => {
     const u = await requireAccess('blinkit', 'write');
     if (to !== 'dispatched' && to !== 'delivered') throw new Error('Invalid request');
     if (!Array.isArray(items)) throw new Error('Invalid request');
     const list = items.map(i => { if (!uuid.test(String(i?.id))) throw new Error('Invalid request'); const q = whole(i.qty, 'Quantity'); if (q === null || q < 0) throw new Error('Enter a quantity for every line'); return { id: String(i.id), qty: q }; });
-    const r = await getDb().tx(u.id, tx => moveStoLines(tx, u.id, roOf(ro), to, list, readDate(date, 'Date') ?? null));
+    const r = await getDb().tx(u.id, tx => moveStoLines(tx, u.id, roOf(ro), to, list, readDate(date, 'Date') ?? null, undefined, godownOf(from)));
     bump(); return r;
   });
 }

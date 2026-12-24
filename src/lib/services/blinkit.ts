@@ -1,7 +1,8 @@
 import type { Tx } from '../db/types';
 import { stockAlerts, stoAlerts, outstanding, isOpenRequirement, type Alert, type StoLine } from '../engine/blinkit';
 import type { Settings } from '../engine/settings';
-import { factoryId, postTxn } from './inventory';
+import type { Godown } from '../godowns';
+import { godownWarehouse, postTxn, sourceWarehouse } from './inventory';
 import { audit } from './audit';
 import { productIndex } from './planner';
 import { today } from '../cn';
@@ -83,7 +84,7 @@ export async function loadAlertLines(tx: Tx, today: string): Promise<StoLine[]> 
 
 export async function blinkitAlerts(tx: Tx, s: Settings, today: string): Promise<{ alerts: Alert[]; lines: StoLine[] }> {
   const lines = await loadAlertLines(tx, today);
-  const stock = await tx.query<any>(`select p.id product_id, p.display_sku sku, coalesce(sum(b.qty_on_hand),0)::int fg from products p left join inventory_balances b on b.product_id=p.id left join warehouses w on w.id=b.warehouse_id and w.kind='factory' where p.sold_on_blinkit and p.active group by 1,2`);
+  const stock = await tx.query<any>(`select p.id product_id, p.display_sku sku, coalesce(sum(b.qty_on_hand),0)::int fg from products p left join (inventory_balances b join warehouses w on w.id=b.warehouse_id and w.code='FACTORY') on b.product_id=p.id where p.sold_on_blinkit and p.active group by 1,2`);
   const req = new Map<string, number>();
   for (const l of lines) if (l.productId && isOpenRequirement(l, s)) req.set(l.productId, (req.get(l.productId) ?? 0) + outstanding(l));
   const alerts = [...stoAlerts(lines, s, today), ...stockAlerts(stock.map((r: any) => ({ sku: r.sku, productId: r.product_id, fgStock: r.fg, openRequirement: req.get(r.product_id) ?? 0 })), s)];
@@ -111,11 +112,10 @@ export async function warehouseFlows(tx: Tx, f: { warehouseId?: string; q?: stri
 const NEXT: Record<string, string[]> = { planned: ['dispatched', 'cancelled'], dispatched: ['delivered', 'cancelled', 'expired'], delivered: [], cancelled: [], expired: ['cancelled'], needs_review: ['planned', 'dispatched', 'delivered', 'cancelled'] };
 
 /** Manual STO line workflow. Dispatch moves stock out of the factory ledger; the dispatched qty may be less than required (short). */
-export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null; today?: string } = {}) {
+export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null; today?: string; from?: Godown } = {}) {
   const [it] = await tx.query<any>(`select i.id, i.status, i.qty_required, i.qty_dispatched, i.product_id, i.dispatch_date::text dispatch_date, s.ro_number from blinkit_sto_items i join blinkit_stos s on s.id=i.sto_id where i.id=$1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
   if (!NEXT[it.status]?.includes(to)) throw new Error(`A ${it.status} line cannot become ${to}`);
-  const wh = await factoryId(tx);
   // The day recorded for the action: the one the user picked, otherwise today in India (never the database's own UTC day).
   const now = o.today ?? today();
   const on = o.date || now;
@@ -127,7 +127,7 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
     if (!it.product_id) throw new Error('This line has no SKU mapping yet — resolve it in the mapping queue first');
     // A line sent back to the STO ("return") can be dispatched again: each dispatch gets its own ledger key, otherwise the repeat would be ignored as a duplicate and stock would not move.
     const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status in ('dispatched', 'cancelled') and to_status = 'planned'`, [itemId]);
-    if (q > 0) await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
+    if (q > 0) { const wh = await godownWarehouse(tx, o.from); await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'dispatch_out', qty: -q, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} dispatched`, idem: 'bl-dispatch:' + it.id + (rt.n ? ':' + rt.n : ''), actor }); }
     await tx.query(`update blinkit_sto_items set status='dispatched', qty_dispatched=$2, short_dispatch=$3, status_blank=false, dispatch_date=$4::date where id=$1::uuid`, [itemId, q, it.qty_required - q, on]);
   } else if (to === 'delivered') {
     notFuture(on, now, 'The delivery date');
@@ -138,8 +138,10 @@ export async function setBlinkitLineStatus(tx: Tx, actor: string, itemId: string
   } else if (to === 'cancelled') {
     notFuture(on, now, 'The cancellation date');
     const [rt] = await tx.query<{ n: number }>(`select count(*)::int n from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and from_status in ('dispatched', 'cancelled') and to_status = 'planned'`, [itemId]);
-    if (it.status === 'dispatched' && it.product_id && it.qty_dispatched > 0)
-      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty_dispatched, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
+    if (it.status === 'dispatched' && it.product_id && it.qty_dispatched > 0) {
+      const wh = await sourceWarehouse(tx, 'blinkit_item', it.id);
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'adjustment', qty: it.qty_dispatched, occurred: ledgerTime(on, now), refType: 'blinkit_item', refId: it.id, remarks: `Blinkit STO ${it.ro_number} cancelled after dispatch — stock returned`, idem: 'bl-cancel:' + it.id + (rt.n ? ':' + rt.n : ''), actor });
+    }
     await tx.query(`update blinkit_sto_items set status='cancelled', cancel_reason=$2, cancelled_date=$3::date, status_blank=false where id=$1::uuid`, [itemId, o.reason ?? null, on]);
   } else await tx.query(`update blinkit_sto_items set status=$2::line_status, conflict_note=null where id=$1::uuid`, [itemId, to]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('blinkit_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
@@ -168,7 +170,8 @@ export async function returnBlinkitLine(tx: Tx, actor: string, itemId: string, t
     const [led] = await tx.query<{ net: number }>(`select coalesce(sum(qty_delta), 0)::int net from inventory_transactions where ref_type = 'blinkit_item' and ref_id = $1::text`, [itemId]);
     if (led.net < 0 && it.product_id) {
       stockBack = -led.net;
-      await postTxn(tx, { productId: it.product_id, warehouseId: await factoryId(tx), type: 'adjustment', qty: stockBack, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
+      const wh = await sourceWarehouse(tx, 'blinkit_item', itemId);
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'adjustment', qty: stockBack, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
         remarks: `Blinkit STO ${it.ro} ${it.sku}: returned to STO (required) — stock put back`, idem: `bl-return:${itemId}:${crypto.randomUUID()}`, actor });
     }
     await tx.query(`update blinkit_sto_items set status = 'planned', qty_dispatched = 0, short_dispatch = 0, dispatch_date = null, cancel_reason = null, cancelled_date = null, status_blank = false, conflict_note = null where id = $1::uuid`, [itemId]);
@@ -291,9 +294,9 @@ export async function editBlinkitLine(tx: Tx, actor: string, itemId: string, e: 
     const [led] = await tx.query<{ n: number }>(`select (select count(*) from inventory_transactions where ref_type = 'blinkit_item' and ref_id = $1::text and txn_type = 'dispatch_out')::int
       + (select count(*) from shipment_status_history where entity_type = 'blinkit_item' and entity_id = $1::uuid and to_status = 'dispatched' and source = 'manual')::int n`, [itemId]);
     if (led.n > 0 && it.product_id) {
-      const wh = await factoryId(tx);
+      const wh = await sourceWarehouse(tx, 'blinkit_item', itemId);
       const back = it.qty_dispatched - nd; // positive: stock returns to the factory, negative: more leaves
-      await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: back, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
+      await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'adjustment', qty: back, occurred: ledgerTime(now, now), refType: 'blinkit_item', refId: itemId,
         remarks: `Blinkit STO ${it.ro_number}: dispatched quantity corrected ${it.qty_dispatched} → ${nd}`, idem: `bl-qtyfix:${itemId}:${crypto.randomUUID()}`, actor });
     }
     await tx.query(`update blinkit_sto_items set qty_dispatched = $2, short_dispatch = $3 where id = $1::uuid`, [itemId, nd, it.qty_required - nd]);
@@ -493,7 +496,7 @@ export async function listStos(tx: Tx, f: LineFilters, page: number, pageSize = 
 export interface StoLineDetail {
   id: string; sku: string; itemCode: string | null; description: string | null; status: string; required: number; dispatched: number; received: number; shortDispatch: number; shortReceipt: number;
   dispatchDate: string | null; deliveredDate: string | null; cancelledDate: string | null; created: string | null; expected: string | null; expiry: string | null;
-  boxQty: number; l: number | null; b: number | null; h: number | null; w: number | null; deletable: boolean;
+  boxQty: number; l: number | null; b: number | null; h: number | null; w: number | null; deletable: boolean; godown: string | null;
 }
 /** One STO with all its lines (and each SKU's carton size, for the VM / DM figures). Loaded when the STO is opened, not with the list. */
 export async function stoDetail(tx: Tx, ro: string): Promise<{ ro: string; warehouse: string | null; created: string | null; expected: string | null; expiry: string | null; priority: string | null; lines: StoLineDetail[] } | null> {
@@ -502,12 +505,13 @@ export async function stoDetail(tx: Tx, ro: string): Promise<{ ro: string; wareh
   const rows = await tx.query<any>(`
     select i.id, coalesce(p.display_sku, i.line_key) sku, i.item_code, i.description, i.status, i.qty_required, i.qty_dispatched, i.qty_received, i.short_dispatch, i.short_receipt,
            i.dispatch_date::text dd, i.delivered_date::text vd, i.cancelled_date::text cd, coalesce(p.box_qty, 1) box_qty, p.box_l::float l, p.box_b::float b, p.box_h::float h, p.box_weight::float w,
-           (select count(*)::int from inventory_transactions t where t.ref_type = 'blinkit_item' and t.ref_id = i.id::text) ledger
+           (select count(*)::int from inventory_transactions t where t.ref_type = 'blinkit_item' and t.ref_id = i.id::text) ledger,
+           case when i.status in ('dispatched','delivered','expired') then (select case w.code when 'A88' then 'A-88' else 'A-16' end from inventory_transactions t join warehouses w on w.id = t.warehouse_id where t.ref_type = 'blinkit_item' and t.ref_id = i.id::text and t.txn_type = 'dispatch_out' order by t.id desc limit 1) end godown
       from blinkit_sto_items i left join products p on p.id = i.product_id where i.sto_id = $1::uuid order by coalesce(p.display_sku, i.line_key)`, [h.id]);
   return { ro, warehouse: h.warehouse, created: h.created, expected: h.expected, expiry: h.expiry, priority: h.priority,
     lines: rows.map((r: any) => ({ id: r.id, sku: r.sku, itemCode: r.item_code, description: r.description, status: r.status, required: r.qty_required, dispatched: r.qty_dispatched, received: r.qty_received, shortDispatch: r.short_dispatch, shortReceipt: r.short_receipt,
       dispatchDate: r.dd, deliveredDate: r.vd, cancelledDate: r.cd, created: h.created, expected: h.expected, expiry: h.expiry, boxQty: r.box_qty, l: r.l, b: r.b, h: r.h, w: r.w,
-      deletable: ['planned', 'needs_review'].includes(r.status) && r.qty_dispatched === 0 && r.ledger === 0 })) };
+      deletable: ['planned', 'needs_review'].includes(r.status) && r.qty_dispatched === 0 && r.ledger === 0, godown: r.godown })) };
 }
 
 async function stoLineIds(tx: Tx, ro: string, ids: string[]) {
@@ -519,11 +523,11 @@ async function stoLineIds(tx: Tx, ro: string, ids: string[]) {
  * Dispatch (or deliver) several lines of one STO in one go, each with its own quantity — a smaller number than required (or dispatched) is recorded as SHORT.
  * Everything is one transaction: if any line is refused, none of them is changed.
  */
-export async function moveStoLines(tx: Tx, actor: string, ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null, now: string = today()) {
+export async function moveStoLines(tx: Tx, actor: string, ro: string, to: 'dispatched' | 'delivered', items: { id: string; qty: number }[], date: string | null, now: string = today(), from: Godown = 'A16') {
   if (!items.length) throw new Error(`Select at least one line to mark ${to}`);
   if (items.length > 500) throw new Error('Too many lines');
   await stoLineIds(tx, ro, items.map(i => i.id));
-  for (const it of items) await setBlinkitLineStatus(tx, actor, it.id, to, { qty: it.qty, date, today: now });
+  for (const it of items) await setBlinkitLineStatus(tx, actor, it.id, to, { qty: it.qty, date, today: now, from });
   return { moved: items.length, units: items.reduce((s, i) => s + i.qty, 0) };
 }
 

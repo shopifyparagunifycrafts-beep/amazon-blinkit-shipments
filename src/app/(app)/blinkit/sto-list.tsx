@@ -8,6 +8,8 @@ import { boxesFor, dmPerUnit, hasSize, vmPerUnit } from '@/lib/engine/dimensions
 import type { StoLineDetail, StoRow } from '@/lib/services/blinkit';
 import { addStoLineAction, cancelStoAction, deleteStoAction, listSkusAction, moveStoLinesAction, returnStoAction, stoDetailAction } from './actions';
 import { LineActions } from './line-actions';
+import { GodownSelect } from '@/components/godown-select';
+import { godownLabel, type Godown } from '@/lib/godowns';
 
 type Detail = NonNullable<Awaited<ReturnType<typeof stoDetailAction>> extends infer R ? R extends { ok: true; data: infer D } ? D : never : never>;
 const digits = (s: string) => s.replace(/[^\d]/g, '');
@@ -80,6 +82,7 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
   const [mode, setMode] = useState<Mode>(null); const [adding, setAdding] = useState(false);
   const [qty, setQty] = useState<Record<string, string>>({});
   const [on, setOn] = useState(today()); const [reason, setReason] = useState('');
+  const [from, setFrom] = useState<Godown>('A16');
   const [pending, start] = useTransition();
 
   const load = useCallback(() => { stoDetailAction(ro).then(r => { if (r.ok) setD(r.data as Detail | null); else { setErr(r.error); setD(null); } }); }, [ro]);
@@ -105,14 +108,14 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
   const apply = () => {
     if (mode === 'cancel') return run(() => cancelStoAction(ro, reason || null, on), `STO ${ro} cancelled.`);
     const to = mode === 'dispatch' ? 'dispatched' as const : 'delivered' as const;
-    run(() => moveStoLinesAction(ro, to, target.map(l => ({ id: l.id, qty: Number(qty[l.id]) })), on), `${target.length} line${target.length === 1 ? '' : 's'} marked ${to}.`);
+    run(() => moveStoLinesAction(ro, to, target.map(l => ({ id: l.id, qty: Number(qty[l.id]) })), on, from), `${target.length} line${target.length === 1 ? '' : 's'} marked ${to}${to === 'dispatched' ? ` from ${godownLabel(from)}` : ''}.`);
   };
   const remove = () => {
     if (!confirm(`Delete STO ${ro} completely (${lines.length} lines)?\n\nOnly possible while nothing has been dispatched. It is kept in the audit log.`)) return;
     run(() => deleteStoAction(ro), `STO ${ro} deleted.`, true);
   };
   const back = (to: 'planned' | 'dispatched') => {
-    const t = to === 'planned' ? 'REQUIRED (dispatched stock goes back to the factory; cancelled lines are un-cancelled)' : 'DISPATCHED (received quantity and delivery date are cleared)';
+    const t = to === 'planned' ? 'REQUIRED (dispatched stock goes back to the godown it left from; cancelled lines are un-cancelled)' : 'DISPATCHED (received quantity and delivery date are cleared)';
     if (confirm(`Send the eligible lines of STO ${ro} back to ${t}?`)) run(() => returnStoAction(ro, to), `STO ${ro} moved back.`);
   };
 
@@ -156,11 +159,12 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
                 <div className="mb-3 rounded-md border border-border bg-white p-3">
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="text-xs text-muted">{mode === 'dispatch' ? 'Dispatch date' : mode === 'deliver' ? 'Delivery date' : 'Cancellation date'}<input type="date" className={`${inputCls} mt-1 block`} value={on} max={today()} onChange={e => setOn(e.target.value)} /></label>
+                    {mode === 'dispatch' && <label className="text-xs text-muted">Godown<GodownSelect value={from} onChange={setFrom} className="mt-1 block" /></label>}
                     {mode === 'cancel' && <label className="flex-1 text-xs text-muted">Reason (optional)<input className={`${inputCls} mt-1 block w-full`} value={reason} onChange={e => setReason(e.target.value)} placeholder="Why is this STO cancelled?" /></label>}
-                    {mode !== 'cancel' && <p className="flex-1 text-xs text-muted">{mode === 'dispatch' ? 'Type the quantity that really went out for each line. A smaller number than required is saved as short. Stock leaves the factory ledger.' : 'Type the quantity Blinkit really received for each line. A smaller number than dispatched is saved as short on delivery.'}</p>}
+                    {mode !== 'cancel' && <p className="flex-1 text-xs text-muted">{mode === 'dispatch' ? 'Type the quantity that really went out for each line. A smaller number than required is saved as short. The stock leaves the godown chosen here.' : 'Type the quantity Blinkit really received for each line. A smaller number than dispatched is saved as short on delivery.'}</p>}
                     {mode === 'cancel' && <p className="text-xs text-muted">Cancels every open line of this STO. Dispatched lines put their stock back. Delivered lines stay as they are.</p>}
                     <button type="button" className={btnCls('primary')} disabled={pending || !on || (mode !== 'cancel' && (bad || !target.length))} onClick={apply}>
-                      {pending ? 'Saving…' : mode === 'dispatch' ? `Dispatch ${target.length} line${target.length === 1 ? '' : 's'}` : mode === 'deliver' ? `Mark ${target.length} delivered` : 'Cancel the STO'}
+                      {pending ? 'Saving…' : mode === 'dispatch' ? `Dispatch ${target.length} line${target.length === 1 ? '' : 's'} from ${godownLabel(from)}` : mode === 'deliver' ? `Mark ${target.length} delivered` : 'Cancel the STO'}
                     </button>
                     <button type="button" className={btnCls('ghost')} onClick={() => setMode(null)}>Close</button>
                   </div>
@@ -172,7 +176,7 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
 
               <div className="overflow-auto rounded-md border border-border">
                 <table className="w-full border-separate border-spacing-0 text-sm">
-                  <thead><tr>{['SKU', 'Item code', 'Required', mode === 'dispatch' ? 'Dispatch now' : 'Dispatched', mode === 'deliver' ? 'Receive now' : 'Received', 'Short', 'Status', 'Dispatched on', 'Delivered on', ''].map((h, i) => <th key={h + i} className={cn(th, i >= 2 && i <= 5 && 'text-right')}>{h}</th>)}</tr></thead>
+                  <thead><tr>{['SKU', 'Item code', 'Required', mode === 'dispatch' ? 'Dispatch now' : 'Dispatched', mode === 'deliver' ? 'Receive now' : 'Received', 'Short', 'Status', 'Dispatched on', 'Godown', 'Delivered on', ''].map((h, i) => <th key={h + i} className={cn(th, i >= 2 && i <= 5 && 'text-right')}>{h}</th>)}</tr></thead>
                   <tbody className="[&_td]:border-b [&_td]:border-border/70 [&_td]:px-2 [&_td]:py-1.5 [&_tr]:bg-white">
                     {lines.map(l => {
                       const inDispatch = mode === 'dispatch' && l.status === 'planned'; const inDeliver = mode === 'deliver' && l.status === 'dispatched';
@@ -187,7 +191,7 @@ function StoDialog({ ro, canWrite, onClose }: { ro: string; canWrite: boolean; o
                           <td className="text-right tabular-nums">{inDeliver ? qIn(l.dispatched) : fmt(l.received)}</td>
                           <td className="text-right tabular-nums">{lineShort ? <span className="text-amber-700" title={inDispatch || inDeliver ? '' : `Short on dispatch ${l.shortDispatch} · on delivery ${l.shortReceipt}`}>{fmt(lineShort)}</span> : '—'}</td>
                           <td className="whitespace-nowrap"><StatusBadge s={l.status} /></td>
-                          <td className="whitespace-nowrap">{l.dispatchDate ?? ''}</td><td className="whitespace-nowrap">{l.deliveredDate ?? ''}</td>
+                          <td className="whitespace-nowrap">{l.dispatchDate ?? ''}</td><td className="whitespace-nowrap">{l.godown ?? ''}</td><td className="whitespace-nowrap">{l.deliveredDate ?? ''}</td>
                           <td>{canWrite && <LineActions onDone={changed} line={{ id: l.id, ro, sku: l.sku, status: l.status, required: l.required, dispatched: l.dispatched, received: l.received, created: l.created, expected: l.expected, expiry: l.expiry, dispatchDate: l.dispatchDate, deliveredDate: l.deliveredDate, cancelledDate: l.cancelledDate }} />}</td>
                         </tr>);
                     })}

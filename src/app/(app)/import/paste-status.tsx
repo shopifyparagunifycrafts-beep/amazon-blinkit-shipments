@@ -3,6 +3,8 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Badge, Card, Notice, btnCls, inputCls } from '@/components/ui';
 import { fmt } from '@/lib/cn';
+import { GodownSelect } from '@/components/godown-select';
+import type { Godown } from '@/lib/godowns';
 import type { PastePreview } from '@/lib/services/import-paste';
 import { commitPasteAction, previewPasteAction } from './actions';
 
@@ -20,6 +22,7 @@ export function PasteStatus() {
   const [confirm, setConfirm] = useState(false);
   const [fixDates, setFixDates] = useState(false);
   const [redispatch, setRedispatch] = useState(false);
+  const [from, setFrom] = useState<Godown>('A16');
 
   const form = (extra: Record<string, string> = {}) => { const fd = new FormData(); fd.set('text', text); fd.set('exclude', exclude); for (const [k, v] of Object.entries(extra)) fd.set(k, v); return fd; };
   const preview = () => start(async () => {
@@ -30,7 +33,7 @@ export function PasteStatus() {
   const apply = () => start(async () => {
     if (!pv) return; setErr(null);
     try {
-      const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256, fixDates: fixDates ? 'yes' : 'no', redispatch: redispatch ? 'yes' : 'no' }));
+      const r = await commitPasteAction(form({ confirm: 'yes', expectedSha: pv.sha256, fixDates: fixDates ? 'yes' : 'no', redispatch: redispatch ? 'yes' : 'no', from }));
       if (r.ok) { setDone(r.data.summary); setPv(null); setText(''); router.refresh(); } else setErr(r.error);
     } catch { setErr('The server did not finish (timed out or lost connection), so nothing was saved. Please press Apply again.'); }
   });
@@ -78,6 +81,7 @@ export function PasteStatus() {
               </tbody></table></div>
             </details>)}
           {pv.diff.dateDiffers > 0 && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={fixDates} onChange={e => setFixDates(e.target.checked)} /><span>{fmt(pv.diff.dateDiffers)} lines are already <b>Dispatched</b> but with a different dispatch date than the sheet — also correct those dates (nothing else on them changes).</span></label>}
+          <label className="flex flex-wrap items-center gap-2 text-sm">Dispatched rows left from godown <GodownSelect value={from} onChange={setFrom} /><span className="text-xs text-muted">(one godown for the whole paste — paste A-16 and A-88 rows separately)</span></label>
           <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={confirm} onChange={e => setConfirm(e.target.checked)} /><span>I have checked the preview and want to apply these changes.</span></label>
           <button type="button" className={btnCls('danger')} disabled={pending || !confirm} onClick={apply}>{pending ? 'Applying…' : 'Apply changes'}</button>
         </div>

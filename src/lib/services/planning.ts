@@ -10,7 +10,7 @@ export async function loadPlanningInputs(tx: Tx, s: Settings, asOf: string, only
   const rows = await tx.query<any>(`
     with fg as (
       select b.product_id, true recorded, sum(b.qty_on_hand)::int qty, sum(b.qty_reserved)::int reserved
-        from inventory_balances b join warehouses w on w.id = b.warehouse_id and w.kind = 'factory' group by 1),
+        from inventory_balances b join warehouses w on w.id = b.warehouse_id and w.code = 'FACTORY' group by 1),
     snap as (select distinct on (product_id) product_id, sales_7d, sales_15d, sales_30d from amazon_sales_snapshots order by product_id, snapshot_date desc),
     fba as (
       select product_id,

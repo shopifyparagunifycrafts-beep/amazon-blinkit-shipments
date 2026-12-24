@@ -4,6 +4,8 @@ import { useState, useTransition } from 'react';
 import { DataTable, type Col } from '@/components/data-table';
 import { Badge, Notice, StatusBadge, btnCls, inputCls } from '@/components/ui';
 import { today } from '@/lib/cn';
+import { GodownSelect } from '@/components/godown-select';
+import { godownLabel, type Godown } from '@/lib/godowns';
 import type { AmazonLineRow } from '@/lib/services/amazon';
 import { bulkLineStatusAction, editShipmentLineAction, lineStatusAction } from './actions';
 
@@ -30,12 +32,13 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
     if (r.ok) { setEdit(null); setMsg({ tone: 'green', text: `${e.shipmentRef !== undefined ? `${edit.ref} renamed to ${ev.ref.trim()}` : `${edit.ref} · ${edit.sku} updated`}.` }); router.refresh(); } else setEditErr(r.error);
   });
   const [on, setOn] = useState(() => today());
+  const [from, setFrom] = useState<Godown>('A16');
   const act = (id: string, to: 'dispatched' | 'delivered' | 'cancelled' | 'planned') => start(async () => {
-    const r = await lineStatusAction(id, to, on); if (r.ok) { setMsg(null); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
+    const r = await lineStatusAction(id, to, on, from); if (r.ok) { setMsg(null); router.refresh(); } else setMsg({ tone: 'red', text: r.error });
   });
   const bulk = (to: 'dispatched' | 'delivered' | 'cancelled') => {
-    if (!confirm(`Mark ${sel.length} selected lines as ${to}?${to === 'dispatched' ? ' Stock leaves the factory ledger.' : ''}`)) return;
-    start(async () => { const r = await bulkLineStatusAction(sel, to, on); if (r.ok) { setMsg({ tone: r.data.failed ? 'amber' : 'green', text: `${r.data.ok} updated${r.data.failed ? `, ${r.data.failed} not allowed (${r.data.firstError})` : ''}` }); router.refresh(); } else setMsg({ tone: 'red', text: r.error }); });
+    if (!confirm(`Mark ${sel.length} selected lines as ${to}?${to === 'dispatched' ? ` They leave from godown ${godownLabel(from)}.` : ''}`)) return;
+    start(async () => { const r = await bulkLineStatusAction(sel, to, on, from); if (r.ok) { setMsg({ tone: r.data.failed ? 'amber' : 'green', text: `${r.data.ok} updated${r.data.failed ? `, ${r.data.failed} not allowed (${r.data.firstError})` : ''}` }); router.refresh(); } else setMsg({ tone: 'red', text: r.error }); });
   };
   const cols: Col<AmazonLineRow>[] = [
     { key: 'ref', label: 'Shipment', render: r => <span className="font-medium">{r.ref}</span> },
@@ -43,11 +46,11 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
     { key: 'sku', label: 'SKU', render: r => <span>{r.sku}{r.restricted && <span className="ml-1"><Badge tone="red">restricted</Badge></span>}</span> },
     { key: 'qty', label: 'Qty', num: true, total: true }, { key: 'boxes', label: 'Boxes', num: true, total: true },
     { key: 'status', label: 'Status', filter: true, render: r => <span title={r.note ?? ''}><StatusBadge s={r.status} />{r.note && <span className="ml-1 text-xs text-violet-600">⚑</span>}</span> },
-    { key: 'dispatchDate', label: 'Dispatched' }, { key: 'deliveredDate', label: 'Delivered' },
+    { key: 'dispatchDate', label: 'Dispatched' }, { key: 'godown', label: 'Godown', filter: true }, { key: 'deliveredDate', label: 'Delivered' },
     { key: 'act', label: '', sortable: false, render: r => canWrite ? (
       <span className="flex gap-1">
         <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => openEdit(r)}>Edit</button>
-        {r.status === 'planned' && <button type="button" className={btnCls()} disabled={pending} onClick={() => act(r.id, 'dispatched')}>Dispatch</button>}
+        {r.status === 'planned' && <button type="button" className={btnCls()} disabled={pending} onClick={() => act(r.id, 'dispatched')} title={`Dispatch from ${godownLabel(from)} (change it above the table)`}>Dispatch · {godownLabel(from)}</button>}
         {r.status === 'dispatched' && <button type="button" className={btnCls()} disabled={pending} onClick={() => act(r.id, 'delivered')}>Delivered</button>}
         {(r.status === 'planned' || r.status === 'dispatched') && <button type="button" className={btnCls('ghost')} disabled={pending} onClick={() => act(r.id, 'cancelled')}>Cancel</button>}
         {r.status === 'needs_review' && <>
@@ -64,6 +67,7 @@ export function LinesTable({ rows, canWrite, initialStatus, initialQuery }: { ro
         toolbar={canWrite ? (
           <span className="flex items-center gap-1.5">
             <input type="date" className={inputCls} value={on} max={today()} onChange={e => setOn(e.target.value)} aria-label="Action date" title="Date recorded for dispatch / delivery" />
+            <GodownSelect value={from} onChange={setFrom} />
             <button type="button" className={btnCls()} disabled={pending || !sel.length} onClick={() => bulk('dispatched')}>Dispatch</button>
             <button type="button" className={btnCls()} disabled={pending || !sel.length} onClick={() => bulk('delivered')}>Delivered</button>
             <button type="button" className={btnCls('ghost')} disabled={pending || !sel.length} onClick={() => bulk('cancelled')}>Cancel</button>

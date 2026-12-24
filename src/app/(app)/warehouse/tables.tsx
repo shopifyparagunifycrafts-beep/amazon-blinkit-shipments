@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { DataTable } from '@/components/data-table';
 import { Badge } from '@/components/ui';
 import type { FactoryRow } from '@/lib/services/warehouse';
+import type { A88Row } from '@/lib/services/a88';
 
 export function FactoryTable({ rows }: { rows: FactoryRow[] }) {
   return (
@@ -17,6 +18,11 @@ export function FactoryTable({ rows }: { rows: FactoryRow[] }) {
         { key: 'lastMove', label: 'Last movement' },
       ]} />
   );
+}
+
+export function A88Table({ rows }: { rows: A88Row[] }) {
+  return <DataTable rows={rows} rowKey={r => r.sku} csvName="a88-stock" searchPlaceholder="Search SKU or name…" pageSize={100} initialSort={{ key: 'total', dir: 'desc' }}
+    cols={[{ key: 'sku', label: 'SKU' }, { key: 'name', label: 'Name' }, { key: 'amazon', label: 'Amazon', num: true, total: true }, { key: 'blinkit', label: 'Blinkit', num: true, total: true }, { key: 'loose', label: 'Loose', num: true, total: true }, { key: 'total', label: 'Total', num: true, total: true }]} />;
 }
 
 export type FbaSum = { id: string; sku: string; total: number; sellable: number; inTransit: number; date: string };

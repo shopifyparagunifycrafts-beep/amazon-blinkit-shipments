@@ -56,7 +56,7 @@ function NewShipment({ skus }: { skus: string[] }) {
         <textarea className="mt-2 h-24 w-full rounded-md border border-border p-2 font-mono text-xs" placeholder={'SKU\tQty\nABC-1\t60\nABC-2\t120'} value={paste} onChange={e => setPaste(e.target.value)} />
         <button type="button" className={`${btnCls()} mt-1`} disabled={!paste.trim()} onClick={addPasted}>Add pasted lines</button>
       </details>
-      <p className="mt-2 text-xs text-muted">Shipments start as “planned”. Dispatching one takes the stock out of the factory ledger. Restricted SKUs are refused.</p>
+      <p className="mt-2 text-xs text-muted">Shipments start as “planned”. Dispatching one takes the stock out of the godown you choose (A-16 or A-88). Restricted SKUs are refused.</p>
     </Card>
   );
 }

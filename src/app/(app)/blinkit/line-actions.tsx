@@ -3,6 +3,8 @@ import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Notice, btnCls, inputCls } from '@/components/ui';
 import { today } from '@/lib/cn';
+import { GodownSelect } from '@/components/godown-select';
+import type { Godown } from '@/lib/godowns';
 import { blinkitLineAction, deleteStoLineAction, editBlinkitLineAction, returnLineAction } from './actions';
 
 export interface LineInfo {
@@ -23,6 +25,7 @@ export function LineActions({ line, onDone }: { line: LineInfo; onDone?: () => v
   const [mode, setMode] = useState<Mode>(null);
   const [val, setVal] = useState('');
   const [on, setOn] = useState('');
+  const [from, setFrom] = useState<Godown>('A16');
   const [err, setErr] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const [ev, setEv] = useState({ qty: '', disp: '', recv: '', created: '', expected: '', expiry: '', dDate: '', vDate: '', cDate: '' });
@@ -30,7 +33,7 @@ export function LineActions({ line, onDone }: { line: LineInfo; onDone?: () => v
 
   const back = (to: 'planned' | 'dispatched') => {
     const msg = to === 'planned'
-      ? `Return ${line.sku} (STO ${line.ro}) to the STO as REQUIRED?\n\n${status === 'cancelled' ? 'Its cancellation is undone.' : `Its dispatched quantity (${dispatched}) and dispatch date are cleared, and the stock that left the factory for it is put back.`}`
+      ? `Return ${line.sku} (STO ${line.ro}) to the STO as REQUIRED?\n\n${status === 'cancelled' ? 'Its cancellation is undone.' : `Its dispatched quantity (${dispatched}) and dispatch date are cleared, and the stock that left for it goes back to the same godown.`}`
       : `Return ${line.sku} (STO ${line.ro}) to DISPATCHED?\n\nIts ${status === 'delivered' ? 'received quantity and delivery date are' : 'expired status is'} cleared. Stock is not touched.`;
     if (!confirm(msg)) return;
     start(async () => { const r = await returnLineAction(id, to); if (r.ok) { setErr(null); done(); } else setErr(r.error); });
@@ -40,7 +43,7 @@ export function LineActions({ line, onDone }: { line: LineInfo; onDone?: () => v
     start(async () => { const r = await deleteStoLineAction(id); if (r.ok) { setErr(null); done(); } else setErr(r.error); });
   };
 
-  const go = (to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null } = {}) => start(async () => {
+  const go = (to: 'planned' | 'dispatched' | 'delivered' | 'cancelled' | 'expired', o: { qty?: number | null; reason?: string | null; date?: string | null; from?: Godown } = {}) => start(async () => {
     const r = await blinkitLineAction(id, to, o);
     if (r.ok) { setMode(null); setErr(null); done(); } else setErr(r.error);
   });
@@ -110,9 +113,10 @@ export function LineActions({ line, onDone }: { line: LineInfo; onDone?: () => v
         <input className={`${inputCls} ${mode === 'cancel' ? 'w-40' : 'w-20 text-right'}`} value={val} autoFocus placeholder={mode === 'cancel' ? 'Reason' : mode === 'dispatch' ? 'Dispatch qty' : 'Received qty'} aria-label={mode === 'cancel' ? 'Cancel reason' : mode === 'dispatch' ? 'Dispatched quantity' : 'Received quantity'}
           onChange={e => setVal(mode === 'cancel' ? e.target.value : digits(e.target.value))} />
         <input type="date" className={inputCls} value={on} max={today()} aria-label={mode === 'dispatch' ? 'Dispatch date' : mode === 'deliver' ? 'Delivery date' : 'Cancellation date'} title={mode === 'dispatch' ? 'Dispatch date' : mode === 'deliver' ? 'Delivery date' : 'Cancellation date'} onChange={e => setOn(e.target.value)} />
+        {mode === 'dispatch' && <GodownSelect value={from} onChange={setFrom} />}
         {short != null && <span className={`text-xs ${short ? 'text-amber-700' : 'text-muted'}`} title={mode === 'dispatch' ? 'Required minus dispatched' : 'Dispatched minus received'}>short {short}</span>}
         <button type="button" className={btnCls('primary')} disabled={pending || bad || !on}
-          onClick={() => mode === 'dispatch' ? go('dispatched', { qty: Number(val), date: on }) : mode === 'deliver' ? go('delivered', { qty: Number(val), date: on }) : go('cancelled', { reason: val, date: on })}>OK</button>
+          onClick={() => mode === 'dispatch' ? go('dispatched', { qty: Number(val), date: on, from }) : mode === 'deliver' ? go('delivered', { qty: Number(val), date: on }) : go('cancelled', { reason: val, date: on })}>OK</button>
         <button type="button" className={btnCls('ghost')} onClick={() => setMode(null)}>×</button>
         {err && <span className="max-w-56 whitespace-normal text-xs text-red-600">{err}</span>}
       </span>

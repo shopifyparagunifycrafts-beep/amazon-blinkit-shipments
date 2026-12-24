@@ -1,7 +1,20 @@
 import type { Tx } from '../db/types';
-import { FACTORY_CODE, ensureFactoryWarehouse } from './import-commit';
+import type { Godown } from '../godowns';
+import { FACTORY_CODE, ensureA88Warehouse, ensureFactoryWarehouse } from './import-commit';
 
 export async function factoryId(tx: Tx) { return ensureFactoryWarehouse(tx); }
+
+/** Where a dispatch from this godown is posted. A-88's balance here may go below zero: its real stock is in the A-88 ERP. */
+export async function godownWarehouse(tx: Tx, g: Godown = 'A16') {
+  return g === 'A88' ? { id: await ensureA88Warehouse(tx), allowNegative: true } : { id: await factoryId(tx), allowNegative: false };
+}
+
+/** The godown a shipment line was last dispatched from, so a cancel / return / correction goes back to the same place. */
+export async function sourceWarehouse(tx: Tx, refType: 'amazon_item' | 'blinkit_item', refId: string) {
+  const [t] = await tx.query<{ id: string; code: string }>(`select w.id, w.code from inventory_transactions t join warehouses w on w.id = t.warehouse_id
+     where t.ref_type = $1 and t.ref_id = $2 and t.txn_type = 'dispatch_out' order by t.id desc limit 1`, [refType, refId]);
+  return t ? { id: t.id, allowNegative: t.code === 'A88' } : { id: await factoryId(tx), allowNegative: false };
+}
 
 /** The ONLY way stock changes. Wraps the post_inventory_txn() SQL function (row-locked, idempotent, never negative). */
 export async function postTxn(tx: Tx, p: { productId: string; warehouseId: string; type: string; qty: number; reserved?: number; occurred?: string; refType?: string; refId?: string; remarks?: string; idem?: string | null; actor: string; allowNegative?: boolean }) {

@@ -6,6 +6,7 @@ import { canChangeRestriction, assertCan } from '@/lib/auth/permissions';
 import { today } from '@/lib/cn';
 import { readDate } from '@/lib/dates';
 import { publicMessage } from '@/lib/safe-error';
+import { godownOf, type Godown } from '@/lib/godowns';
 import { loadSettings } from '@/lib/services/settings';
 import { amazonPlanRows, createShipment, deletePlan, savePlan, setAmazonLineStatus, setRestriction } from '@/lib/services/amazon';
 import { channelRestrictions, setRestrictionChannels } from '@/lib/services/restrictions';
@@ -61,22 +62,22 @@ export async function deletePlanAction(id: string) {
   });
 }
 
-export async function lineStatusAction(itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', on?: string | null) {
+export async function lineStatusAction(itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', on?: string | null, from?: Godown) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!uuid.test(itemId)) throw new Error('Invalid request');
-    await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, itemId, to, date(on)));
+    await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, itemId, to, date(on), undefined, godownOf(from)));
     done();
   });
 }
 
-export async function bulkLineStatusAction(itemIds: string[], to: 'dispatched' | 'delivered' | 'cancelled', on?: string | null) {
+export async function bulkLineStatusAction(itemIds: string[], to: 'dispatched' | 'delivered' | 'cancelled', on?: string | null, from?: Godown) {
   return guarded(async () => {
     const u = await requireAccess('amazon', 'write');
     if (!Array.isArray(itemIds) || !itemIds.length || itemIds.length > 500 || !itemIds.every(i => uuid.test(i))) throw new Error('Invalid request');
     let ok = 0; const failed: string[] = [];
     for (const id of itemIds) {
-      try { await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, id, to, date(on))); ok++; } catch (e) { failed.push(publicMessage(e)); }
+      try { await getDb().tx(u.id, tx => setAmazonLineStatus(tx, u.id, id, to, date(on), undefined, godownOf(from))); ok++; } catch (e) { failed.push(publicMessage(e)); }
     }
     done(); return { ok, failed: failed.length, firstError: failed[0] ?? null };
   });

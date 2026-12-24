@@ -63,7 +63,7 @@ export async function listProducts(tx: Tx): Promise<SkuRow[]> {
            p.safety_stock_qty, p.min_stock_level, p.unit_cost::float unit_cost, p.landing_rate::float landing, p.mrp::float mrp, p.sold_on_amazon, p.sold_on_blinkit, p.active,
            coalesce(r.restricted,false) restricted, coalesce(b.qty_on_hand,0) fg, coalesce(b.qty_reserved,0) reserved
       from products p left join sku_identifiers i on i.product_id = p.id left join amazon_restrictions r on r.product_id = p.id
-      left join (select b.product_id, sum(b.qty_on_hand)::int qty_on_hand, sum(b.qty_reserved)::int qty_reserved from inventory_balances b join warehouses w on w.id=b.warehouse_id and w.kind='factory' group by 1) b on b.product_id = p.id
+      left join (select b.product_id, sum(b.qty_on_hand)::int qty_on_hand, sum(b.qty_reserved)::int qty_reserved from inventory_balances b join warehouses w on w.id=b.warehouse_id and w.code='FACTORY' group by 1) b on b.product_id = p.id
      group by p.id, r.restricted, b.qty_on_hand, b.qty_reserved order by p.sku`);
   return rows.map((r: any) => ({ id: r.id, sku: r.sku, name: r.name, upc: r.upc, asin: r.asin, itemCode: r.item_code, hsn: r.hsn_code, gst: r.gst, boxQty: r.box_qty, moq: r.moq, sourcing: r.sourcing, mfgLead: r.mfg_lead_time_days, supLead: r.supplier_lead_time_days,
     safety: r.safety_stock_qty, minStock: r.min_stock_level, unitCost: r.unit_cost, landing: r.landing, mrp: r.mrp, amazon: r.sold_on_amazon, blinkit: r.sold_on_blinkit, restricted: r.restricted, active: r.active, fg: r.fg, reserved: r.reserved }));
@@ -73,7 +73,7 @@ export async function productDetail(tx: Tx, id: string) {
   const [p] = await tx.query<any>(`select * from products where id = $1::uuid`, [id]);
   if (!p) return null;
   const identifiers = await tx.query<{ id: string; kind: string; value: string; channel: string | null }>(`select id, kind::text, value, channel from sku_identifiers where product_id = $1::uuid order by kind, value`, [id]);
-  const [stock] = await tx.query<any>(`select coalesce(sum(b.qty_on_hand),0)::int on_hand, coalesce(sum(b.qty_reserved),0)::int reserved, bool_or(true) recorded from inventory_balances b join warehouses w on w.id=b.warehouse_id and w.kind='factory' where b.product_id = $1::uuid`, [id]);
+  const [stock] = await tx.query<any>(`select coalesce(sum(b.qty_on_hand),0)::int on_hand, coalesce(sum(b.qty_reserved),0)::int reserved, bool_or(true) recorded from inventory_balances b join warehouses w on w.id=b.warehouse_id and w.code='FACTORY' where b.product_id = $1::uuid`, [id]);
   const moves = await tx.query<any>(`select t.id, t.occurred_at::text at, t.txn_type::text type, t.qty_delta, t.reserved_delta, t.remarks, u.full_name by from inventory_transactions t left join profiles u on u.id = t.created_by where t.product_id = $1::uuid order by t.id desc limit 25`, [id]);
   const az = await tx.query<any>(`select status::text, count(*)::int n, sum(qty)::int qty from amazon_shipment_items where product_id = $1::uuid group by 1 order by 1`, [id]);
   const bl = await tx.query<any>(`select status::text, count(*)::int n, sum(qty_required)::int qty from blinkit_sto_items where product_id = $1::uuid group by 1 order by 1`, [id]);
@@ -147,7 +147,7 @@ export async function planSkuImport(tx: Tx, drafts: SkuDraft[]) {
   const fileOwner = new Map<string, string>();
   const allIds = drafts.flatMap(d => d.ids.map(i => i.kind + '|' + i.value));
   if (allIds.length) for (const r of await tx.query<{ k: string; sku: string }>(`select i.kind::text || '|' || i.value k, p.sku from sku_identifiers i join products p on p.id = i.product_id where (i.kind::text || '|' || i.value) = any($1::text[])`, [allIds])) idOwners.set(r.k, r.sku);
-  const fgNow = new Map((await tx.query<{ sku: string; qty: number }>(`select p.sku, coalesce(sum(b.qty_on_hand),0)::int qty from products p left join inventory_balances b on b.product_id=p.id left join warehouses w on w.id=b.warehouse_id and w.kind='factory' where p.sku = any($1::text[]) group by 1`, [drafts.map(d => d.sku)])).map(r => [r.sku, r.qty]));
+  const fgNow = new Map((await tx.query<{ sku: string; qty: number }>(`select p.sku, coalesce(sum(b.qty_on_hand),0)::int qty from products p left join (inventory_balances b join warehouses w on w.id=b.warehouse_id and w.code='FACTORY') on b.product_id=p.id where p.sku = any($1::text[]) group by 1`, [drafts.map(d => d.sku)])).map(r => [r.sku, r.qty]));
   const plan: SkuPlanRow[] = [];
   const apply: { draft: SkuDraft; existing: any | null; fields: Record<string, unknown>; ids: SkuDraft['ids'] }[] = [];
   for (const d of drafts) {

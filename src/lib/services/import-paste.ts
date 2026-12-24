@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import type { Godown } from '../godowns';
 import type { Tx } from '../db/types';
 import type { LineStatus } from '../engine/normalize';
 import { parseBlinkitWorkbook, type ParsedBlinkit } from '../import/blinkit';
@@ -82,10 +83,10 @@ export async function previewPaste(tx: Tx, text: string, excludeRos: string[]): 
   };
 }
 
-export async function commitPaste(tx: Tx, text: string, excludeRos: string[], o: { actor: string | null; sha256: string; snapshotDate: string; fixDates?: boolean; redispatch?: boolean }) {
+export async function commitPaste(tx: Tx, text: string, excludeRos: string[], o: { actor: string | null; sha256: string; snapshotDate: string; fixDates?: boolean; redispatch?: boolean; from?: Godown }) {
   const p = await prepare(tx, text, excludeRos, o.redispatch);
   p.parsed.lines = p.keep;                      // only lines that are new or move forward; returned / excluded ones stay exactly as they are
-  const r = await commitBlinkit(tx, p.parsed, { actor: o.actor, fileName: 'Pasted Blinkit status sheet', fileSha256: o.sha256, snapshotDate: o.snapshotDate, fgAsOpeningBalance: false });
+  const r = await commitBlinkit(tx, p.parsed, { actor: o.actor, fileName: 'Pasted Blinkit status sheet', fileSha256: o.sha256, snapshotDate: o.snapshotDate, fgAsOpeningBalance: false, dispatchFrom: o.from });
   let datesFixed = 0;
   if (o.fixDates && p.dateFix.length) {            // opt-in: lines already dispatched get the dispatch date from the sheet (nothing else on them changes)
     const done = await tx.query(`update blinkit_sto_items i set dispatch_date = x.d::date from jsonb_to_recordset($1::jsonb) as x(id text, d text) where i.id = x.id::uuid and i.status = 'dispatched' returning 1`, [JSON.stringify(p.dateFix.map(f => ({ id: f.id, d: f.date })))]);

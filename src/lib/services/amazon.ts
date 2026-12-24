@@ -1,7 +1,8 @@
 import type { Tx } from '../db/types';
 import { amazonReplenishment, blendedVelocity, roundToBox, type AmazonResult } from '../engine/amazon';
 import type { Settings } from '../engine/settings';
-import { factoryId, postTxn } from './inventory';
+import type { Godown } from '../godowns';
+import { godownWarehouse, postTxn, sourceWarehouse } from './inventory';
 import { audit } from './audit';
 import { today } from '../cn';
 import { isRealDate, ledgerTime, notBefore, notFuture } from '../dates';
@@ -61,7 +62,7 @@ export async function createShipment(tx: Tx, actor: string, s: { ref: string; ap
 const NEXT: Record<string, string[]> = { planned: ['dispatched', 'cancelled'], dispatched: ['delivered', 'cancelled'], delivered: [], cancelled: [], needs_review: ['planned', 'dispatched', 'delivered', 'cancelled'], expired: [] };
 
 /** Manual status change. Dispatch takes stock out of the factory through the ledger; cancelling a dispatched line puts it back. */
-export async function setAmazonLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', date?: string | null, now: string = today()) {
+export async function setAmazonLineStatus(tx: Tx, actor: string, itemId: string, to: 'planned' | 'dispatched' | 'delivered' | 'cancelled', date?: string | null, now: string = today(), from: Godown = 'A16') {
   const [it] = await tx.query<any>(`select i.id, i.status, i.qty, i.product_id, i.dispatch_date::text dispatch_date, s.shipment_ref from amazon_shipment_items i join amazon_shipments s on s.id=i.shipment_id where i.id=$1::uuid for update of i`, [itemId]);
   if (!it) throw new Error('Line not found');
   if (!NEXT[it.status]?.includes(to)) throw new Error(`A ${it.status} line cannot become ${to}`);
@@ -70,9 +71,8 @@ export async function setAmazonLineStatus(tx: Tx, actor: string, itemId: string,
   const on = date || now;
   if (to === 'dispatched') notFuture(on, now, 'The dispatch date');
   if (to === 'delivered') { notFuture(on, now, 'The delivery date'); notBefore(on, it.dispatch_date, 'The delivery date', 'the dispatch date'); }
-  const wh = await factoryId(tx);
-  if (to === 'dispatched' && it.status !== 'needs_review') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'dispatch_out', qty: -it.qty, occurred: ledgerTime(on, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} dispatched`, idem: 'amz-dispatch:' + it.id, actor });
-  if (to === 'cancelled' && it.status === 'dispatched') await postTxn(tx, { productId: it.product_id, warehouseId: wh, type: 'adjustment', qty: it.qty, occurred: ledgerTime(date || now, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} cancelled after dispatch — stock returned`, idem: 'amz-cancel:' + it.id, actor });
+  if (to === 'dispatched' && it.status !== 'needs_review') { const wh = await godownWarehouse(tx, from); await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'dispatch_out', qty: -it.qty, occurred: ledgerTime(on, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} dispatched`, idem: 'amz-dispatch:' + it.id, actor }); }
+  if (to === 'cancelled' && it.status === 'dispatched') { const wh = await sourceWarehouse(tx, 'amazon_item', it.id); await postTxn(tx, { productId: it.product_id, warehouseId: wh.id, allowNegative: wh.allowNegative, type: 'adjustment', qty: it.qty, occurred: ledgerTime(date || now, now), refType: 'amazon_item', refId: it.id, remarks: `Amazon ${it.shipment_ref} cancelled after dispatch — stock returned`, idem: 'amz-cancel:' + it.id, actor }); }
   await tx.query(`update amazon_shipment_items set status=$2::line_status, dispatch_date = case when $2 = 'dispatched' then $3::date else dispatch_date end,
       delivered_date = case when $2 = 'delivered' then $3::date else delivered_date end, conflict_note = null where id=$1::uuid`, [itemId, to, on]);
   await tx.query(`insert into shipment_status_history (entity_type, entity_id, from_status, to_status, changed_by, source) values ('amazon_item',$1::uuid,$2,$3,$4::uuid,'manual')`, [itemId, it.status, to, actor]);
@@ -96,13 +96,14 @@ export async function deletePlan(tx: Tx, actor: string, id: string) {
 }
 export { blendedVelocity };
 
-export interface AmazonLineRow { id: string; ref: string; apptDate: string | null; apptTime: string | null; sku: string; qty: number; boxes: number | null; status: string; dispatchDate: string | null; deliveredDate: string | null; note: string | null; restricted: boolean }
+export interface AmazonLineRow { id: string; ref: string; apptDate: string | null; apptTime: string | null; sku: string; qty: number; boxes: number | null; status: string; dispatchDate: string | null; deliveredDate: string | null; note: string | null; restricted: boolean; godown: string | null }
 export async function amazonLines(tx: Tx): Promise<AmazonLineRow[]> {
   const rows = await tx.query<any>(`select i.id, s.shipment_ref ref, s.appointment_date::text appt_date, s.appointment_time appt_time, p.display_sku sku, i.qty, i.box_qty, i.status, i.dispatch_date::text dispatch_date, i.delivered_date::text delivered_date, i.conflict_note,
-      coalesce(r.restricted,false) restricted
+      coalesce(r.restricted,false) restricted,
+      case when i.status in ('dispatched','delivered') then (select case w.code when 'A88' then 'A-88' else 'A-16' end from inventory_transactions t join warehouses w on w.id = t.warehouse_id where t.ref_type = 'amazon_item' and t.ref_id = i.id::text and t.txn_type = 'dispatch_out' order by t.id desc limit 1) end godown
     from amazon_shipment_items i join amazon_shipments s on s.id=i.shipment_id join products p on p.id=i.product_id left join amazon_restrictions r on r.product_id=p.id
     order by s.appointment_date desc nulls last, s.shipment_ref desc, p.sku`);
-  return rows.map((r: any) => ({ id: r.id, ref: r.ref, apptDate: r.appt_date, apptTime: r.appt_time, sku: r.sku, qty: r.qty, boxes: r.box_qty, status: r.status, dispatchDate: r.dispatch_date, deliveredDate: r.delivered_date, note: r.conflict_note, restricted: r.restricted }));
+  return rows.map((r: any) => ({ id: r.id, ref: r.ref, apptDate: r.appt_date, apptTime: r.appt_time, sku: r.sku, qty: r.qty, boxes: r.box_qty, status: r.status, dispatchDate: r.dispatch_date, deliveredDate: r.delivered_date, note: r.conflict_note, restricted: r.restricted, godown: r.godown }));
 }
 
 export async function amazonFbaRows(tx: Tx, s: Settings) {

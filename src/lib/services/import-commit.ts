@@ -1,4 +1,5 @@
 import { bulk, type Tx } from '../db/types';
+import type { Godown } from '../godowns';
 import { STATUS_RANK, type LineStatus } from '../engine/normalize';
 import type { ParsedAmazon } from '../import/amazon';
 import type { ParsedBlinkit } from '../import/blinkit';
@@ -12,9 +13,17 @@ export interface CommitOptions {
   snapshotDate: string;
   /** Post workbook FG stock as an opening balance (only for SKUs with no ledger yet). */
   fgAsOpeningBalance: boolean;
+  /** which godown the dispatched rows of this import left from (A-16 when not said) */
+  dispatchFrom?: Godown;
 }
 
 export const FACTORY_CODE = 'FACTORY';
+/** Ledger warehouse that records what left the A-88 godown (its real stock lives in the A-88 ERP). */
+export async function ensureA88Warehouse(tx: Tx): Promise<string> {
+  const [w] = await tx.query<{ id: string }>(`insert into warehouses (code, name, kind) values ('A88', 'A-88 — finished goods', 'factory')
+     on conflict (code) do update set code = excluded.code returning id`);
+  return w.id;
+}
 
 /** Statuses only move forward. A conflict flag is only ever set on first insert; people resolve it. */
 export function advances(from: LineStatus, to: LineStatus): boolean {
@@ -250,7 +259,8 @@ export async function commitBlinkit(tx: Tx, parsed: ParsedBlinkit, o: CommitOpti
   const dispatches = updates.filter(u => u.from === 'planned' && u.product_id && u.qty_dispatched > 0 && (u.status === 'dispatched' || u.status === 'delivered'))
     .map(u => ({ id: u.id, product: u.product_id, qty: u.qty_dispatched, remarks: `Blinkit STO ${u.ro} dispatched (import)` }));
   // a line that was sent back and is dispatched again needs its own ledger key, or the stock would not move
-  await bulk(tx, `select post_inventory_txn(x.product::uuid, '${factory}'::uuid, 'dispatch_out'::txn_type, -x.qty, 0, now(), 'blinkit_item', x.id, x.remarks,
+  const source = o.dispatchFrom === 'A88' && dispatches.length ? await ensureA88Warehouse(tx) : factory;
+  await bulk(tx, `select post_inventory_txn(x.product::uuid, '${source}'::uuid, 'dispatch_out'::txn_type, -x.qty, 0, now(), 'blinkit_item', x.id, x.remarks,
       'bl-dispatch:' || x.id || coalesce(':' || nullif((select count(*) from shipment_status_history h where h.entity_type = 'blinkit_item' and h.entity_id = x.id::uuid
         and h.from_status in ('dispatched', 'cancelled') and h.to_status = 'planned'), 0), ''), ${actorSql}, true)
     from jsonb_to_recordset($1::jsonb) as x(id text, product text, qty int, remarks text)`, dispatches, 500);
